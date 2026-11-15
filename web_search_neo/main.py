@@ -2375,7 +2375,7 @@ async def web_info(
     params: dict[str, Any] | None = None,
     node: Annotated[str | None, Field(description=node_actions.NODE_PARAM_HELP)] = None,
 ) -> Any:
-    """Read the contract, the page, the console, the network, or search/browser state.
+    """Read the contract, the Chrome page, the console, the network, or search/browser state.
 
     Called with no arguments it returns the whole contract, including recipes and
     common mistakes, so no external skill file is needed. Every result (dict
@@ -2440,7 +2440,10 @@ async def web_action(
     summary: Literal["full", "min"] = "full",
     node: Annotated[str | None, Field(description=node_actions.NODE_PARAM_HELP)] = None,
 ) -> dict[str, Any]:
-    """Execute 1-32 ordered objects in actions, each with required canonical action
+    """Act in a real Chrome browser and on the web: open a URL, click, type, fill forms,
+    upload, scroll, screenshot, run JS, search, fetch.
+
+    Execute 1-32 ordered objects in actions, each with required canonical action
     from web_info(topic='actions'); other keys are its parameters (url, session_id, ...).
     type/name/tool/command/op/operation/method aliases are accepted; prefer action.
     Read web_info action_schema before unfamiliar actions or validation errors.

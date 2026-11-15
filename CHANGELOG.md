@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`web_action` says it drives Chrome.** Its description began with the call format, so a client searching its tools for "chrome" or "browser" (the capability hub's `tools` query, which every model in an OpenCode run tried first) matched nothing and had to list them all. The first line now names Chrome and the common actions; `web_info` names the Chrome page.
+
 ## 1.30.1
 
 - **`--update --force` reloads the companion it promised to.** `python main.py --update --force` is the owner's way to move everything onto new code while agents hold tabs. It restarted the bridge daemon and then had its reload refused all the same: an agent's server reconnects and claims its tab again as soon as the fresh daemon is up, the companion reconnects after it, and the daemon refuses `runtime.reload` while any tab is claimed. Seen on 2026-11-11: one idle session had held a tab for almost four hours, and the only way left to update the companion was the Reload button in Chrome. The reload is now sent as forced, the daemon lets a forced one through and logs whose tabs it detached, and the command prints how many sessions were cut off. Those sessions end: the next call of each is answered with "the companion updated itself ... open the page again", and the tab stays open in Chrome (checked live: a tab opened before the forced update, a script sent to it after). Nothing an agent can call sends `force`: `update_companion`, `setup_current_chrome` and the automatic refresh still wait for a moment when no tab is held (`web_search_neo/bridge_claims.py`, `run_modes.py`).
