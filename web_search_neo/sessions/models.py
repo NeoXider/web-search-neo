@@ -254,6 +254,8 @@ class BrowserSession:
     # Opened with persist=true: at process exit the tab is detached and parked in
     # sessions/parking.py instead of closed, so a later client re-attaches it.
     persist: bool = False
+    owned_record_token: str | None = None
+    owned_profile: dict[str, Any] | None = None
     # Whether the tab-strip label is wanted; followed/re-attached tabs honour it too.
     label_tab: bool = True
     # When the persist record was last written, so use can refresh it (throttled).

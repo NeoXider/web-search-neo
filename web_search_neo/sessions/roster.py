@@ -41,6 +41,7 @@ def session_row(name: str, session: Any, active_window_seconds: float) -> dict[s
         "tab_group": session.tab_group,
         "profile_mode": session.profile_mode,
         "headless": session.headless,
+        "persist": session.persist,
         # "Last seen", not "current": a session never summarised reports None.
         "last_url": session.last_url,
         "last_title": session.last_title,

@@ -56,7 +56,7 @@ from web_search_neo.chrome_bootstrap import (
 )
 from web_search_neo import captcha
 from web_search_neo import captcha_solvers as _captcha_solvers
-from web_search_neo import process_probe as _process_probe
+from web_search_neo import process_probe as _process_probe, owned_parking as _owned_parking
 from web_search_neo import diagnostics
 from web_search_neo import network_log as _network_log
 from web_search_neo import console_log as _console_log
@@ -80,7 +80,7 @@ from web_search_neo.actions import injected_scripts as _injected_scripts
 from web_search_neo.actions import lock_keys as _lock_keys
 from web_search_neo.cdp.tab_follow import find_successor as _find_successor_tab
 from web_search_neo.sessions import parking as _parking
-from web_search_neo.sessions import windows as _windows
+from web_search_neo.sessions import windows as _windows, owned_profiles as _owned_profiles
 from web_search_neo.actions.waits import (
     clamp_wait as _clamp_wait,
     poll_under_lock as _poll_under_lock,
@@ -298,17 +298,7 @@ def _validate_debugger_address(debugger_address: str | None) -> str:
 
 
 def _persistent_profile_dir(profile_id: str) -> Path:
-    _validate_session_id(profile_id)
-    configured_root = os.getenv("WEB_SEARCH_NEO_PROFILE_ROOT")
-    if configured_root:
-        root = Path(configured_root).expanduser()
-    elif os.getenv("LOCALAPPDATA"):
-        root = Path(os.environ["LOCALAPPDATA"]) / "WebSearchNeo" / "profiles"
-    else:
-        root = Path.home() / ".web-search-neo" / "profiles"
-    path = (root / profile_id).resolve()
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return _owned_profiles.persistent_profile_dir(_validate_session_id(profile_id))
 
 
 def _profile_configuration(
@@ -463,11 +453,14 @@ def create_driver(
     debugger_address: str | None = None,
     current_tab_id: int | None = None,
     tab_group: str = DEFAULT_TAB_GROUP,
+    owned_profile: dict[str, Any] | None = None,
 ) -> Any:
     """Create Chrome through Selenium Manager, optionally visible for human handoff."""
     global _browser_available, _browser_error
     width, height = _bounded_size(width, height)
     resolved_mode = _resolve_profile_mode(profile_mode, headless)
+    if owned_profile is not None and (resolved_mode not in {"isolated", "temporary"} or owned_profile.get("profile_mode") != resolved_mode):
+        raise ValueError("A durable owned profile must keep its isolated/temporary mode")
     if resolved_mode == "current":
         driver = ChromeBridgeDriver(
             get_chrome_bridge(), tab_id=current_tab_id, tab_group=tab_group
@@ -498,10 +491,10 @@ def create_driver(
         options.add_argument("--disable-extensions")
         options.add_argument("--no-first-run")
         options.add_argument("--no-default-browser-check")
-        if mode == "persistent" and selected_profile:
-            options.add_argument(
-                f"--user-data-dir={_persistent_profile_dir(selected_profile)}"
-            )
+        if owned_profile is not None:
+            options.add_argument(f"--user-data-dir={_owned_profiles.validate(owned_profile, for_launch=True)}")
+        elif mode == "persistent" and selected_profile:
+            options.add_argument(f"--user-data-dir={_persistent_profile_dir(selected_profile)}")
         browser_user_agent = os.getenv("WEB_SEARCH_NEO_BROWSER_USER_AGENT")
         if browser_user_agent:
             options.add_argument(f"--user-agent={browser_user_agent}")
@@ -526,7 +519,7 @@ def create_driver(
     try:
         driver = webdriver.Chrome(service=service, options=options)
     except Exception as exc:
-        if cached_driver is not None:
+        if cached_driver is not None and owned_profile is None:
             try:
                 driver = webdriver.Chrome(service=Service(popen_kw=_driver_popen_kwargs()), options=options)
             except Exception as retry_exc:
@@ -539,6 +532,7 @@ def create_driver(
             _browser_available = False
             _browser_error = _describe_browser_failure(exc)
             raise WebDriverException(_browser_error) from exc
+    _owned_parking.publish_driver(owned_profile, driver)
     if mode != "attach" and headless and not browser_user_agent:
         try:
             native_user_agent = str(
@@ -812,6 +806,7 @@ def _create_session(
     current_tab_id: int | None = None,
     tab_group: str = DEFAULT_TAB_GROUP,
     agent_label: str | None = None,
+    owned_profile: dict[str, Any] | None = None,
 ) -> BrowserSession:
     agent_label = _normalize_agent_label(agent_label)
     profile_mode = _resolve_profile_mode(profile_mode, headless)
@@ -974,6 +969,7 @@ def _create_session(
             address,
             current_tab_id,
             tab_group,
+            **({"owned_profile": owned_profile} if owned_profile is not None else {}),
         )
         if mode == "current" and claimed_tab is None:
             opened = getattr(driver, "tab_id", None)
@@ -999,6 +995,8 @@ def _create_session(
             # A tab we created is ours to clean up; a claimed one belongs to the user.
             owns_tab=mode == "current" and current_tab_id is None,
             agent_label=agent_label,
+            owned_profile=owned_profile,
+            owned_record_token=owned_profile.get("token") if owned_profile else None,
         )
     finally:
         if session is None:
@@ -1999,6 +1997,7 @@ def open_page(
     locale: str | None = None,
     geolocation: dict[str, Any] | None = None,
     persist: bool = False,
+    owned_profile: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Open a URL in a reusable rendered browser session.
 
@@ -2057,6 +2056,7 @@ def open_page(
         current_tab_id,
         tab_group,
         agent_label,
+        owned_profile=owned_profile,
     )
     session.persist = session.persist or bool(persist)
     session.label_tab = bool(label_tab)

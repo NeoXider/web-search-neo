@@ -446,7 +446,7 @@ def test_persist_needs_current_chrome_and_a_real_session_id(monkeypatch):
 
 def test_open_and_attach_publish_persist_reattach_and_attach_alias():
     schema = asyncio.run(main.web_info("action_schema", {"action": "open"}))
-    assert schema["input_schema"]["properties"]["persist"]["default"] is False
+    assert schema["input_schema"]["properties"]["persist"]["default"] is None
     attach = asyncio.run(main.web_info("action_schema", {"action": "attach_tab"}))
     assert "persist" not in attach["input_schema"]["properties"]
     alias = asyncio.run(main.web_info("action_schema", {"action": "attach"}))

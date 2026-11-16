@@ -357,7 +357,7 @@ companion popup's Reconnect (Restart companion when its service worker has
 stopped) is the one action; Reload on its card at chrome://extensions is the
 fallback.
 
-The bundled companion is version 1.30.1. Chrome does not refresh an unpacked
+The bundled companion is version 1.31.0. Chrome does not refresh an unpacked
 extension by itself, but from 1.3.1 the server does it instead: the worker
 understands a `runtime.reload` command, and `setup_current_chrome` sends it
 whenever the connected build is older than the bundled one. That only works for
@@ -907,7 +907,22 @@ topics and `wait`/`screenshot` are repeated once on the new tab; every other
 step fails with a `SessionTabFollowed` error that says so, and a tab that is
 really gone still drops the session.
 
-`open` accepts `persist: true` (with an explicit `session_id` - never `default`).
+Named `isolated` and `temporary` sessions now persist by default: omit `persist` to keep
+the browser available after an MCP server restart, or pass `persist: false` for disposable work.
+An existing live session keeps its persistence choice. The anonymous `default` session and
+`current`/`attach`/`persistent` modes keep their previous defaults. For the user's already-open
+Chrome, request `profile_mode: "current"` and reuse existing tabs; if the user wants to watch,
+choose a visible surface explicitly instead of silently using a hidden isolated browser.
+
+After reconnecting, `web_info(topic="browser_status")` and the action index expose a
+`session_directory` with useful names, last titles and redacted URLs, profile mode,
+headless/visible status and an exact `resume_action`. Use that action to continue the same
+page without navigation. A named `open` also continues parked owned work in its existing mode.
+Another live server's session is listed but is not available for takeover. Explicit `navigate`
+on a claimed current-Chrome tab keeps that tab and borrowed ownership; `open` retains its
+separate rule of creating an owned tab rather than repurposing a borrowed one.
+
+`open` also accepts explicit `persist: true` (with an explicit `session_id` - never `default`).
 A new session must name its mode with it: `profile_mode: "current"` parks one tab of
 the user's Chrome, `"isolated"` or `"temporary"` the server's own browser (below);
 without a mode the call is refused, and a session already open or parked keeps its
@@ -929,20 +944,32 @@ records expire after `WEB_SEARCH_NEO_PARKED_SESSION_TTL` (default 24 hours, at
 least 60 seconds) and their tabs are closed the same way. `browser_status` lists
 `parked_sessions`. `attach` is accepted as an alias of `attach_tab`.
 
-Since 1.20 `persist: true` also works with `profile_mode: "temporary"` or `"isolated"`:
-the whole browser the server launched is parked instead of one tab. Chrome and
+Named owned `temporary`/`isolated` work uses a marked durable profile under
+`WEB_SEARCH_NEO_PROFILE_ROOT/owned/<session-hash>/` (default root:
+`%LOCALAPPDATA%/WebSearchNeo/profiles`). The existing parking registry is its authority;
+at most 64 owned profile records are retained. An explicit close or expired parked TTL removes
+only a matching marker/profile whose processes are proven stopped. A fresh dead browser does
+not cause its persistent storage to be deleted.
+
+The whole browser the server launched is parked instead of one tab. Chrome and
 chromedriver are started so they can outlive the server; at exit the session is
 recorded (chromedriver's URL and session, the pids with their start stamps, the
 profile, the window it drove) instead of quit, and a later server continues it
 with `reattach` or `open` + `persist: true`, on the same page and cookies. A record
 is never taken over while another server holds that session live, and nothing is
 killed on a pid whose start stamp no longer matches. Every record has a small
-detached watchdog that retires the browser (quits it, removes the profile) when
-`WEB_SEARCH_NEO_PARKED_SESSION_TTL` runs out while it is parked, or when the
-server that held it died without parking it; `close` retires it at once. When the
+detached watchdog. If its server dies without parking, the watchdog parks the record
+and starts the parked TTL. A fresh marked profile remains recoverable even when its
+browser process is dead. Cleanup happens only after the parked
+`WEB_SEARCH_NEO_PARKED_SESSION_TTL` expires or an explicit `close`, with ownership,
+marker and process-death proof. When the
 MCP client runs the server inside a Windows job object that ends every child with
-the client, the `open` answer carries `persist_warning`: the browser then survives
-a server restart under the same client but not the client itself. Persistent and
+the client, `persist_warning` says its browser process may end with the client. A later MCP
+process relaunches the same marked profile after verified process death, retaining cookies,
+IndexedDB and localStorage; in-memory JavaScript and sessionStorage are not promised.
+A launch interrupted before driver identity was published is retained as an unknown state:
+it is neither blindly relaunched nor deleted. Inspect ownership/process evidence read-only
+before explicit recovery; keep the registry and marker intact. Persistent and
 attach browsers are never parked.
 
 New tabs and popups of a Selenium session (temporary, isolated, persistent,
@@ -1030,10 +1057,10 @@ back to a separate headless Selenium session, so it does not raise another windo
 
 | Mode | Authorization and lifetime | Best for |
 | --- | --- | --- |
-| `isolated` (default for a new session) | Disposable separate Selenium browser with its own profile and storage, headless by default; per-session `user_agent`, `timezone`, `locale`, `geolocation`. | Tests, audits, anything that should not see the user's logins. |
+| `isolated` (default for a new session) | Separate Selenium profile and storage, headless by default; named sessions persist unless `persist:false`; per-session `user_agent`, `timezone`, `locale`, `geolocation`. | Tests, audits, anything that should not see the user's logins. |
 | `current` | Companion extension controls the user's open Chrome; chosen explicitly (or by `current_tab_id`). New tabs enter the `🟢 AI` group in the background; claimed tabs stay where they are. | Authorized sites, work alongside the user, existing tabs. |
 | `auto` | Prefer `current`; fall back to a headless temporary Selenium profile if the companion is unavailable. | Portable background clients. |
-| `temporary` | Clean disposable profile, headless by default; cookies disappear when the session closes. | Search, scraping, isolated tests. |
+| `temporary` | Clean separate profile, headless by default; named sessions persist unless `persist:false`; explicit close ends the profile. | Search, scraping, isolated tests. |
 | `persistent` | MCP owns a durable profile under `%LOCALAPPDATA%\WebSearchNeo\profiles\<profile_id>`, headless by default. | Repeated automation with a separate signed-in profile. |
 | `attach` | MCP connects to a Chrome process that you started with a DevTools port and does not close it on detach. | Watching the agent work in an already authorized managed Chrome window. |
 

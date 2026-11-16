@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 1.31.0
+
+- Named isolated/temporary browser sessions persist by default; `persist:false` retains disposable work. Existing named parked owned sessions preserve their mode when reopened, and live ephemeral sessions keep their explicit choice.
+- Session discovery combines live and parked work with a useful name, last title/redacted URL, actual profile and visibility, ownership state and an exact resume action. Discovery does not take a live foreign session or a borrowed current-Chrome tab.
+- Marked owned profiles survive browser-process death and can be relaunched from the same storage after a Windows client job ends Chrome. Hash-path/marker/token checks, launch reservations, bounded profile count and verified-death cleanup protect other owners and user profiles; an interrupted unpublished constructor is retained for inspection.
+- Explicit navigation of an attached current-Chrome tab uses that same tab and preserves borrowed ownership/claim even if navigation fails. `open` keeps its existing borrowed-tab replacement policy.
+- Browser guidance follows the user's requested visible/current surface without changing the background headless default. Warnings distinguish browser-process survival from durable-profile recovery.
+
 - **`web_action` says it drives Chrome.** Its description began with the call format, so a client searching its tools for "chrome" or "browser" (the capability hub's `tools` query, which every model in an OpenCode run tried first) matched nothing and had to list them all. The first line now names Chrome and the common actions; `web_info` names the Chrome page.
 
 ## 1.30.1

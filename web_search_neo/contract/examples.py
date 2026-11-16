@@ -50,8 +50,9 @@ _PITFALLS = [
     # only a slider is measured here, so an unsure measurement must not be verified.
     "captcha_challenge says which kind it is and if it can be measured; verify only when sure.",
     "find low_confidence=true is guessing: re-query, do not click matches[0].",
-    "New sessions open isolated; profile_mode='current' is the user's Chrome and logins (close closes only the agent's tabs).",
+    "Named owned sessions persist; persist=false opts out. Use current for the user's open Chrome; honor visible-surface requests.",
     "Parallel agents: own session_id each, agent_label on open; close_all scope='mine'.",
+    "After reconnect, browser_status.session_directory gives name/page, profile/visibility and exact resume_action.",
     "Cuts are flagged (truncated/budget_truncated/has_more): continue at next_offset/next_seq.",
     "Stay in the background; show only when the user asks.",
     "render=step freezes the page until input/step; then release_inputs, render normal.",

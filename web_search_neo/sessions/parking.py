@@ -42,6 +42,11 @@ def registry_path() -> Path:
     return base / "web-search-neo" / _FILE_NAME
 
 
+def owned_registry_path() -> Path:
+    base = registry_path()
+    return base.with_name(f"{base.stem}_owned{base.suffix or '.json'}")
+
+
 MIN_PARKED_TTL_SECONDS = 60.0
 # A record written "in the future" by more than this is not trusted: a clock
 # jump or a hand-edited file must not make a record immortal.

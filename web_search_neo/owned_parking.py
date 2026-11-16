@@ -45,7 +45,7 @@ from selenium.webdriver.remote.webdriver import WebDriver as RemoteWebDriver
 
 from web_search_neo import process_probe
 from web_search_neo.actions import scripts as _scripts
-from web_search_neo.sessions import parking
+from web_search_neo.sessions import parking, owned_profiles, owned_recovery
 
 logger = logging.getLogger(__name__)
 
@@ -59,8 +59,7 @@ _RETIRE_STALE_SECONDS = 120.0
 
 def registry_path() -> Path:
     """Next to the current-Chrome registry (and moved with its override), in a file of its own."""
-    base = parking.registry_path()
-    return base.with_name(f"{base.stem}_owned{base.suffix or '.json'}")
+    return parking.owned_registry_path()
 
 
 # ---------------------------------------------------------------- records
@@ -82,14 +81,27 @@ def records() -> list[dict[str, Any]]:
     return sorted(rows, key=lambda item: float(item.get("updated_at") or 0))
 
 
-def write(session_id: str, record: dict[str, Any]) -> dict[str, Any]:
+def write(session_id: str, record: dict[str, Any], expected_token: str | None = None) -> dict[str, Any]:
     stored = {**{k: v for k, v in record.items() if k != "session_id"}, "updated_at": time.time()}
 
     def put(every: dict[str, dict[str, Any]]) -> None:
+        existing = every.get(session_id)
+        if existing is not None and (expected_token is None or existing.get("token") != expected_token):
+            raise ValueError("Owned session changed; stale record write refused")
+        if existing is None and record.get("durable_profile") and len(every) >= owned_profiles.MAX_PROFILES:
+            raise ValueError("Owned profile limit reached; explicitly close unused named sessions")
         every[session_id] = stored
 
     parking.transact(put, registry_path())
     return dict(stored, session_id=session_id)
+
+
+def reserve(session_id: str, mode: str, headless: bool, agent_label: str | None) -> dict[str, Any]:
+    """Reserve a name/token before creating a profile or launching any process."""
+    return write(session_id, {"kind": "owned", "state": "launching", "token": new_token(),
+        "owner_pid": os.getpid(), "owner_started": process_probe.started_at(os.getpid()),
+        "profile_mode": mode, "headless": headless, "agent_label": agent_label,
+        **owned_profiles.identity(session_id)})
 
 
 def claim(session_id: str, check: Callable[[dict[str, Any]], dict[str, Any] | None]) -> dict[str, Any] | None:
@@ -136,9 +148,10 @@ def owner_alive(record: dict[str, Any]) -> bool:
     taken to be alive: the wrong guess there retires a browser somebody is using.
     """
     pid = record.get("owner_pid")
-    if not record.get("owner_started"):
-        return isinstance(pid, int) and not isinstance(pid, bool) and process_probe.process_alive(pid)
-    return process_probe.same_process(pid, record.get("owner_started"))
+    if not isinstance(pid, int) or isinstance(pid, bool) or not process_probe.process_alive(pid):
+        return False
+    actual, expected = process_probe.started_at(pid), record.get("owner_started")
+    return actual is None or not expected or actual == expected
 
 
 def driver_alive(record: dict[str, Any]) -> bool:
@@ -166,14 +179,33 @@ def retire_is_stale(record: dict[str, Any], now: float | None = None) -> bool:
     return not isinstance(started, (int, float)) or (now or time.time()) - float(started) > _RETIRE_STALE_SECONDS
 
 
+def profile_processes_stopped(record: dict[str, Any]) -> bool:
+    return owned_recovery.processes_stopped(record, process_probe.process_alive, process_probe.started_at)
+
+
+def publish_driver(record: dict[str, Any] | None, driver: Any) -> dict[str, Any]:
+    """Capture process proof immediately after construction, before page-side setup."""
+    if record is None:
+        return {}
+    fields = owned_recovery.driver_fields(record, describe_driver(driver))
+    updated = claim(record["session_id"], lambda current: fields
+        if current.get("token") == record.get("token") and current.get("state") == "launching"
+        and current.get("launch_pending") in (None, record.get("token")) else None)
+    if updated is None:
+        raise ValueError("Owned driver identity could not be published by this launching token")
+    return updated
+
+
 def reapable(record: dict[str, Any], now: float | None = None) -> bool:
     """Retire now: past the TTL and nobody holds it live, or its browser is gone for good."""
     now = time.time() if now is None else now
     state = record.get("state")
     if state == "retiring":
         return retire_is_stale(record, now)
-    if state == "live" and owner_alive(record):
+    if state in {"live", "launching"} and owner_alive(record):
         return False
+    if record.get("durable_profile") and parking.is_fresh(record, now):
+        return False  # dead processes do not authorize deleting durable browser storage
     if not (driver_alive(record) or chrome_alive(record)):
         return True
     return not parking.is_fresh(record, now)
@@ -289,10 +321,9 @@ def let_go(driver: Any) -> None:
 def outlives_client() -> str | None:
     """Why a browser launched now would die with the MCP client, or None when it will not."""
     if process_probe.job_breakaway() == "forbidden":
-        return ("This MCP server runs inside a Windows job object that ends every process it "
-                "started when the MCP client exits and lets none of them leave it, so the parked "
-                "browser ends with the client. It survives a server restart under the same client "
-                "and a client that does not use such a job (the Python MCP SDK's stdio client does).")
+        return ("This Windows client job may end Chrome/chromedriver with the client. A marked owned "
+                "profile remains recoverable until its TTL: reattach relaunches that profile, with "
+                "persistent browser storage, rather than promising the same WebDriver process.")
     return None
 
 
@@ -306,6 +337,13 @@ def retire(record: dict[str, Any]) -> dict[str, Any]:
     and then whatever of the recorded tree is provably still running is killed
     and the ``scoped_dir*`` profile removed.
     """
+    if record.get("durable_profile"):
+        try:
+            owned_profiles.validate(record)
+            if record.get("state") != "retiring":
+                raise ValueError("Owned profile was not claimed for retirement")
+        except (OSError, ValueError) as exc:
+            return {"session_id": record.get("session_id"), "profile_removed": False, "problem": str(exc)}
     problems: list[str] = []
     how = "already_gone"
     # A chromedriver provably gone is not asked (a refused loopback connect costs
@@ -329,7 +367,7 @@ def retire(record: dict[str, Any]) -> dict[str, Any]:
     left = None
     # A killed Chrome's helpers can hold profile files for seconds after the main pid is gone.
     profile_deadline = time.monotonic() + PROFILE_REMOVAL_SECONDS
-    while record.get("profile_dir"):
+    while record.get("profile_dir") and not record.get("durable_profile"):
         left = _scripts.remove_scoped_profile(str(record["profile_dir"]),
                                               str(record.get("profile_mode") or "temporary"))
         if not left or time.monotonic() >= profile_deadline:
@@ -338,24 +376,37 @@ def retire(record: dict[str, Any]) -> dict[str, Any]:
     if left:
         problems.append(f"its temporary profile could not be removed: {left}")
     stopped = not (chrome_alive(record) or driver_alive(record))
+    if stopped and record.get("durable_profile") and not profile_processes_stopped(record):
+        stopped = False
+        problems.append("owned profile retained: process death could not be verified")
+    if stopped and record.get("durable_profile"):
+        try:
+            owned_profiles.remove(record, profile_processes_stopped)
+        except (OSError, ValueError) as exc:
+            left = str(exc)
+            problems.append(f"owned profile retained: {exc}")
     if not stopped:
         problems.append("the parked browser is still running")
     answer = {"session_id": record.get("session_id"), "profile_mode": record.get("profile_mode"),
-              "browser_stopped": stopped, "profile_removed": not left, "how": how,
+              "browser_stopped": stopped, "profile_removed": not left and (stopped or not record.get("durable_profile")), "how": how,
               "problem": "; ".join(problems) or None}
     if problems:
         logger.warning("Retiring parked browser '%s': %s", record.get("session_id"), answer["problem"])
     return answer
 
 
-def retire_and_forget(session_id: str, *, force: bool = False) -> dict[str, Any] | None:
+def retire_and_forget(session_id: str, *, force: bool = False, expected_token: str | None = None) -> dict[str, Any] | None:
     """Claim ``session_id`` for retirement (unless someone holds it live) and retire it."""
     token = new_token()
 
     def take(record: dict[str, Any]) -> dict[str, Any] | None:
+        if expected_token is not None and record.get("token") != expected_token:
+            return None
+        if record.get("state") == "launching" and owner_alive(record):
+            return None  # never remove a profile while a constructor is using it
         if not force and not reapable(record):
             return None
-        if record.get("state") == "live" and owner_alive(record) and record.get("owner_pid") != os.getpid():
+        if record.get("state") in {"live", "launching"} and owner_alive(record) and record.get("owner_pid") != os.getpid():
             return None  # another server drives it right now: never touched
         if record.get("state") == "retiring" and not retire_is_stale(record):
             return None
@@ -365,7 +416,8 @@ def retire_and_forget(session_id: str, *, force: bool = False) -> dict[str, Any]
     if claimed is None:
         return None
     answer = retire(claimed)
-    forget(session_id, token)
+    if not (claimed.get("durable_profile") and answer.get("problem")):
+        forget(session_id, token)
     return answer
 
 
@@ -418,11 +470,11 @@ def _watch_once(session_id: str, token: str, poll_seconds: float) -> float | Non
     record = read(session_id)
     if record is None or record.get("token") != token:
         return None
-    if record.get("state") == "live" and not owner_alive(record):
+    if record.get("state") in {"live", "launching"} and not owner_alive(record):
         # The server died without parking it: parked from now, TTL from now.
         claim(session_id, lambda current: {"state": "parked", "updated_at": time.time(),
                                            "parked_at": time.time()}
-              if current.get("token") == token and current.get("state") == "live" else None)
+              if current.get("token") == token and current.get("state") in {"live", "launching"} else None)
         return 0.0
     if reapable(record):
         retire_and_forget(session_id)

@@ -1,4 +1,4 @@
-"""``persist=true`` for temporary and isolated sessions: the session side of ``owned_parking``.
+"""Named temporary/isolated sessions persist by default through ``owned_parking``.
 
 ``browser_tools`` parks tabs of the user's Chrome (current mode). This module
 parks the other kind a server can keep alive: a whole browser it launched
@@ -6,7 +6,7 @@ itself. main's ``open``, ``reattach``, ``close``, ``close_all`` and
 ``browser_status`` wrappers come through here; anything that is not an owned
 persist session is handed to ``browser_tools`` unchanged.
 
-- ``open`` with ``persist=true`` and ``profile_mode`` temporary/isolated starts
+- ``open`` with default/explicit persistence in temporary/isolated mode starts
   chromedriver so it can outlive the server, records the session live and starts
   the record's watchdog. An existing parked record of that ``session_id`` is
   re-attached first (``open`` of a parked session continues it).
@@ -30,6 +30,7 @@ from typing import Any
 
 from web_search_neo import browser_tools, owned_parking, page_guards, process_probe
 from web_search_neo.fetch.safety import redact_url
+from web_search_neo.sessions import owned_profiles, owned_recovery
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,7 @@ def _session_fields(session: Any) -> dict[str, Any]:
         "profile_mode": session.profile_mode, "headless": bool(session.headless),
         "agent_label": session.agent_label, "label_tab": bool(session.label_tab),
         "url": redact_url(session.last_url) if session.last_url else None,
+        "last_title": session.last_title,
         **{name: getattr(session, name) for name in _CARRIED},
         "known_windows": sorted(session.known_windows) if session.known_windows is not None else None,
         "window_openers": dict(session.window_openers), "opened_windows": list(session.opened_windows),
@@ -78,32 +80,24 @@ def _ensure_watchdog(session_id: str, record: dict[str, Any]) -> None:
 
 def _held_elsewhere(record: dict[str, Any]) -> bool:
     """Another server process holds this record's session live right now."""
-    return (record.get("state") in {"live", "retiring"} and record.get("owner_pid") != os.getpid()
+    return (record.get("state") in {"live", "launching", "retiring"} and record.get("owner_pid") != os.getpid()
             and owned_parking.owner_alive(record))
 
 
 def record_live(session_id: str, session: Any) -> None:
-    """Write the live record of an owned persist session (once) and start its watchdog."""
+    """Refresh the live record with its current token and start its watchdog."""
     existing = owned_parking.read(session_id)
-    ours = (existing and existing.get("owner_pid") == os.getpid() and existing.get("state") == "live"
-            and existing.get("webdriver_session_id") == getattr(session.driver, "session_id", None))
-    if ours:
-        return
+    if existing and session.owned_record_token != existing.get("token"):
+        raise ValueError("Stale session cannot replace another owner's record")
     if existing and _held_elsewhere(existing):
         raise RuntimeError(f"session '{session_id}' is recorded as live in another MCP server process")
-    record = owned_parking.write(session_id, {
-        "kind": "owned", "state": "live", "token": owned_parking.new_token(), **_me(),
-        **owned_parking.describe_driver(session.driver), **_session_fields(session),
-    })
+    fields = owned_recovery.driver_fields(existing or {}, owned_parking.describe_driver(session.driver))
+    record = owned_parking.write(session_id, {**(existing or {}),
+        "kind": "owned", "state": "live", "token": session.owned_record_token or owned_parking.new_token(), **_me(),
+        **fields, **_session_fields(session),
+    }, expected_token=session.owned_record_token)
+    session.owned_record_token = record["token"]
     _ensure_watchdog(session_id, record)
-
-
-def _refuse_and_clean(session_id: str, reason: str) -> ReattachRefused:
-    cleaned = owned_parking.retire_and_forget(session_id, force=True)
-    return ReattachRefused(
-        f"Parked session '{session_id}' cannot be re-attached: {reason}. "
-        + ("Its record was dropped and what was left of it cleaned up. " if cleaned else "")
-        + f'Open a new page instead: web_action [{{"action":"open","url":...,"session_id":"{session_id}"}}].')
 
 
 def _register(session_id: str, session: Any) -> str | None:
@@ -129,26 +123,28 @@ def adopt(session_id: str, record: dict[str, Any]) -> Any:
         raise ReattachRefused(
             f"Parked session '{session_id}' is live in another MCP server process "
             f"(pid {record.get('owner_pid')}); it was not touched.")
-    if not owned_parking.driver_answers(record):
-        raise _refuse_and_clean(session_id, "its browser is no longer running")
-    token = owned_parking.new_token()
-    expected = record.get("token")
-    claimed = owned_parking.claim(session_id, lambda current: (
-        {"state": "live", "token": token, **_me()}
-        if current.get("token") == expected and current.get("state") in {"parked", "live"} else None))
-    if claimed is None:
-        raise ReattachRefused(f"Parked session '{session_id}' changed while it was being re-attached; try again.")
+    claimed = owned_recovery.acquire(record, _me(), owned_parking.new_token(),
+                                     owned_parking.claim, owned_parking.owner_alive)
+    token = claimed["token"]
     try:
-        driver = owned_parking.ResumedChrome(claimed)
+        driver, relaunched = owned_recovery.driver(claimed, owned_parking.driver_answers,
+            owned_parking.ResumedChrome, browser_tools.create_driver, owned_parking.profile_processes_stopped)
+        claimed = owned_parking.publish_driver(claimed, driver)
+        if relaunched and claimed.get("url"):
+            driver.get(claimed["url"])
         handles = [str(item) for item in driver.window_handles]
         wanted = claimed.get("window_handle")
         driver.switch_to.window(wanted if wanted in handles else handles[0])
     except Exception as exc:
-        raise _refuse_and_clean(session_id, f"its WebDriver session is gone ({type(exc).__name__})") from None
+        if claimed:
+            owned_recovery.parked(claimed, owned_parking.claim)
+            _ensure_watchdog(session_id, claimed)
+        raise ReattachRefused(f"Session '{session_id}' could not resume ({exc}); its profile was retained.") from None
     session = browser_tools.BrowserSession(
         driver=driver, headless=bool(claimed.get("headless", True)),
         profile_mode=str(claimed.get("profile_mode") or "temporary"), owns_browser=True,
         agent_label=claimed.get("agent_label"), persist=True, label_tab=bool(claimed.get("label_tab", True)),
+        owned_record_token=token, owned_profile=claimed if claimed.get("durable_profile") else None,
     )
     for name in _CARRIED:
         if claimed.get(name) is not None:
@@ -158,29 +154,38 @@ def adopt(session_id: str, record: dict[str, Any]) -> Any:
     session.window_openers = dict(claimed.get("window_openers") or {})
     session.opened_windows = list(claimed.get("opened_windows") or [])
     session.last_url = claimed.get("url")
+    session.last_title = claimed.get("last_title")
     refused = _register(session_id, session)
     if refused:
         owned_parking.let_go(driver)
-        owned_parking.claim(session_id, lambda current: {"state": "parked", "owner_pid": None}
-                            if current.get("token") == token else None)
+        owned_recovery.parked(claimed, owned_parking.claim)
+        _ensure_watchdog(session_id, claimed)
         raise ReattachRefused(f"Parked session '{session_id}' cannot be re-attached now: {refused}.")
     try:
         with session.lock:
             page_guards.setup_owned(session, session_id)
     except Exception as exc:
         logger.debug("Re-attached session '%s': page guards not restored: %s", session_id, exc)
-    session.pending_notice = {"reattached": True, "reattach_note": (
-        f"Session '{session_id}' was re-attached to its parked {session.profile_mode} browser, left "
-        "running by an earlier MCP server process.")}
-    _ensure_watchdog(session_id, claimed)
+    session.pending_notice = {"reattached": True, "browser_relaunched": relaunched, "reattach_note": (
+        f"Session '{session_id}' " + ("was relaunched from its marked durable profile."
+        if relaunched else "was re-attached to its existing browser process."))}
+    record_live(session_id, session)
     return session
 
 
 def open_page(url: str, session_id: str = "default", **options: Any) -> dict[str, Any]:
-    """``browser_tools.open_page``, plus ``persist=true`` for temporary/isolated sessions."""
+    """Named owned sessions persist by default; explicit false keeps disposable work."""
+    if options.get("persist") is None:
+        live = _live(session_id)
+        mode = str(options.get("profile_mode") or (live.profile_mode if live is not None else "isolated"))
+        options["profile_mode"] = mode
+        options["persist"] = (live.persist if live is not None else
+                              session_id != "default" and mode in OWNED_MODES)
     resolved = (browser_tools.resolve_profile_mode(options.get("profile_mode", "auto"), options.get("headless"))
                 if options.get("persist") else None)
     if resolved not in OWNED_MODES:
+        if options.get("persist") is False and _live(session_id) is None and owned_parking.read(session_id):
+            raise ValueError("This session is parked; reattach it or choose another name for ephemeral work.")
         return browser_tools.open_page(url, session_id=session_id, **options)
     session_id = browser_tools._validate_session_id(session_id)
     if session_id == "default":
@@ -200,20 +205,37 @@ def open_page(url: str, session_id: str = "default", **options: Any) -> dict[str
             try:
                 adopt(session_id, record)
             except ReattachRefused as refused:
-                notice["parked_refused"] = str(refused)
+                raise ValueError(str(refused)) from refused
+        else:
+            record = owned_parking.reserve(session_id, resolved, options.get("headless") is not False,
+                                           options.get("agent_label"))
+            try:
+                owned_profiles.prepare(record)
+            except Exception:
+                owned_recovery.parked(record, owned_parking.claim)
+                raise
+            options["owned_profile"] = record
     try:
         with process_probe.detached_launch():
             answer = browser_tools.open_page(url, session_id=session_id,
                                              **{**options, "profile_mode": resolved, "persist": False})
     except Exception:
-        # open closed the session on the way out; a record it adopted must not outlive it.
+        # Failed launch/navigation retains its exact marked profile for an explicit retry.
         record = owned_parking.read(session_id)
-        if record and record.get("owner_pid") == os.getpid() and _live(session_id) is None:
-            _finish(session_id, record)
+        if record and record.get("owner_pid") == os.getpid():
+            local = _live(session_id)
+            if local is None:
+                owned_recovery.parked(record, owned_parking.claim)
+            else:
+                local.persist = True
+                record_live(session_id, local)
         raise
     session = _live(session_id)
     if session is not None:
         session.persist = True
+        if options.get("owned_profile"):
+            session.owned_profile = options["owned_profile"]
+            session.owned_record_token = options["owned_profile"]["token"]
         try:
             record_live(session_id, session)
         except Exception as exc:
@@ -285,12 +307,9 @@ def _finish(session_id: str, record: dict[str, Any]) -> None:
     leave its profile (Chrome was still letting go of it), so the recorded tree
     and profile are checked once more before the record goes.
     """
-    try:
-        leftover = owned_parking.retire(record)
-        if leftover.get("problem"):
-            logger.warning("Closing '%s' left something behind: %s", session_id, leftover["problem"])
-    finally:
-        owned_parking.forget(session_id)
+    leftover = owned_parking.retire_and_forget(session_id, force=True, expected_token=record.get("token"))
+    if leftover and leftover.get("problem"):
+        logger.warning("Closing '%s' left something behind: %s", session_id, leftover["problem"])
 
 
 def parked_rows() -> list[dict[str, Any]]:
@@ -301,11 +320,44 @@ def parked_rows() -> list[dict[str, Any]]:
     for record in owned_parking.records():
         if record.get("session_id") in live:
             continue
+        unknown = bool(record.get("durable_profile") and (record.get("launch_pending") or
+                       (record.get("launch_started") and not record.get("webdriver_session_id"))))
         rows.append({"session_id": record.get("session_id"), "profile_mode": record.get("profile_mode"),
+                     "headless": record.get("headless"), "last_title": record.get("last_title"),
+                     "recoverable": not _held_elsewhere(record) and record.get("state") != "retiring" and not unknown,
+                     "recovery_note": "Unpublished launch: profile retained; inspect process ownership first" if unknown else None,
                      "agent_label": record.get("agent_label"), "state": record.get("state"),
                      "url": redact_url(record["url"]) if record.get("url") else None,
                      "parked_at": browser_tools._iso_local(record.get("parked_at") or record.get("updated_at"))})
     return rows
+
+
+def _discovery(answer: dict[str, Any]) -> dict[str, Any]:
+    """Describe live and parked work without adopting it or asking a driver."""
+    rows = []
+    for record in [*(answer.get("sessions") or []), *(answer.get("parked_sessions") or [])]:
+        row = dict(record)
+        name = row["session_id"]
+        parked = "parked_at" in row
+        if parked and not row.get("profile_mode"):
+            row.update(profile_mode="current", headless=False)
+        row["state"] = row.get("state") or ("parked" if parked else "live")
+        row["display_name"] = row.get("last_title") or row.get("agent_label") or name
+        row["last_url"] = redact_url(row.get("last_url") or row.get("url") or "") or None
+        row["window_mode"] = ("headless" if row.get("headless") is True else
+                              "visible" if row.get("headless") is False else "unknown")
+        if parked and row.get("recoverable", True):
+            row["resume_action"] = {"action": "reattach", "session_id": name}
+        rows.append(row)
+    answer["session_directory"] = rows
+    return answer
+
+
+def sessions_overview() -> dict[str, Any]:
+    """Startup discovery includes durable owned work as well as in-memory sessions."""
+    answer = browser_tools.sessions_overview()
+    answer["parked_sessions"] = [*(answer.get("parked_sessions") or []), *parked_rows()]
+    return _discovery(answer)
 
 
 def get_status(session_id: str = "default") -> dict[str, Any]:
@@ -316,12 +368,12 @@ def get_status(session_id: str = "default") -> dict[str, Any]:
         rows = parked_rows()
     except Exception as exc:
         logger.debug("Parked owned browsers could not be listed: %s", exc)
-        return answer
+        return _discovery(answer)
     if rows:
         answer["parked_sessions"] = list(answer.get("parked_sessions") or []) + rows
     if expired:
         answer["parked_expired"] = list(answer.get("parked_expired") or []) + expired
-    return answer
+    return _discovery(answer)
 
 
 def park(session_id: str, session: Any) -> None:
@@ -332,12 +384,14 @@ def park(session_id: str, session: Any) -> None:
         pass
     previous = owned_parking.read(session_id) or {}
     token = previous.get("token") if previous.get("owner_pid") == os.getpid() else None
+    if previous.get("token") != session.owned_record_token:
+        raise ValueError("Stale session cannot park another owner's profile")
     record = owned_parking.write(session_id, {
         **{key: value for key, value in previous.items() if key not in {"session_id", "updated_at"}},
         "kind": "owned", "state": "parked", "token": token or owned_parking.new_token(),
         "owner_pid": None, "owner_started": None, "parked_at": time.time(),
         **owned_parking.describe_driver(session.driver), **_session_fields(session),
-    })
+    }, expected_token=session.owned_record_token)
     owned_parking.let_go(session.driver)
     _ensure_watchdog(session_id, record)
 
@@ -372,4 +426,4 @@ def _park_at_exit() -> list[str]:
 atexit.register(_park_at_exit)
 
 __all__ = ["OWNED_MODES", "ReattachRefused", "adopt", "close_all_sessions", "close_session", "get_status",
-           "open_page", "park", "parked_rows", "reattach", "record_live"]
+           "open_page", "park", "parked_rows", "reattach", "record_live", "sessions_overview"]

@@ -29,7 +29,7 @@ from web_search_neo.fetch import content as fetch_content
 from web_search_neo import dispatch
 
 
-__version__ = "1.30.1"
+__version__ = "1.31.0"
 
 log = configure_server_log()  # per-user state dir; see log_setup.py
 
@@ -43,7 +43,7 @@ mcp = FastMCP(
         "For canvas/WebGL games use browser_game_probe, browser_pointer, "
         "browser_press_keys, browser_input_batch, and browser_render_control. "
         "Search challenges fall back immediately unless challenge_mode is manual. Browser "
-        "profiles are temporary by default; persistent and attach modes preserve explicit "
+        "named owned sessions persist by default; current and attach modes preserve explicit "
         "user-managed authorization without sending passwords through the model."
     ),
 )
@@ -391,17 +391,13 @@ async def browser_open_page(
     timezone: str | None = None,
     locale: str | None = None,
     geolocation: dict[str, Any] | None = None,
-    persist: bool = False,
+    persist: bool | None = None,
 ) -> dict[str, Any]:
-    """Open a URL; a new session defaults to an isolated headless browser (1.20).
+    """Open isolated by default; an existing session keeps its mode, current is explicit.
 
-    Without profile_mode an existing session keeps its own mode; 'current' is explicit.
-
-    profile_mode='isolated' opens a disposable separate browser profile;
-    user_agent/timezone/locale/geolocation override per session
-    (owned browsers only, refused on current/attach). persist=true keeps the tab
-    (current) or the whole browser (temporary/isolated) open after this MCP server
-    exits, so a later one continues it by session_id (reattach, or open with persist=true).
+    Named isolated/temporary sessions survive this server; persist=false opts out.
+    persist=true also parks self-opened current tabs; reattach continues parked work.
+    Fingerprint overrides apply only to owned browsers. headless=false is visible.
     """
     return await asyncio.to_thread(
         functools.partial(
@@ -2269,7 +2265,7 @@ def _capabilities(action_name: str | None = None, full_schemas: bool = False) ->
     # The cap alone was never the useful number: an agent that reads "8" and
     # finds all eight taken has learned nothing it could not have learned by
     # failing. How many are free is the answer to the question it was asking.
-    occupancy = browser_tools.sessions_overview()
+    occupancy = persist_actions.sessions_overview()
     document: dict[str, Any] = {
         "server": "Web Search Neo",
         "version": __version__,
@@ -2300,6 +2296,7 @@ def _capabilities(action_name: str | None = None, full_schemas: bool = False) ->
             "captcha_modes": ["fallback", "manual"],
         },
         "discovery": {
+            "sessions": occupancy.get("session_directory", []),
             "next_call": "web_info",
             "topic": "action_schema",
             "params_example": {"action": "input"},

@@ -54,7 +54,7 @@ async def browser_downloads(session_id: str = "default", wait_seconds: float = 0
 
 def inherited_open_options(session_id: str, profile_mode: str | None, profile_id: str | None,
                            debugger_address: str | None, current_tab_id: int | None = None,
-                           persist: bool = False) -> dict[str, Any]:
+                           persist: bool | None = None) -> dict[str, Any]:
     """``open`` without profile_mode keeps an existing session's browser (else isolated).
 
     Before, the wrapper's default 'current' made a second open of a temporary or
@@ -73,13 +73,16 @@ def inherited_open_options(session_id: str, profile_mode: str | None, profile_id
         return {"profile_mode": session.profile_mode,
                 "profile_id": profile_id if profile_id is not None else session.profile_id,
                 "debugger_address": debugger_address if debugger_address is not None else session.debugger_address}
-    if profile_mode is None and persist and current_tab_id is None:
+    if profile_mode is None and persist is not False and current_tab_id is None:
         parked = owned_parking.read(session_id)  # a parked owned browser keeps its own mode
         if parked and parked.get("profile_mode") in owned_parking.OWNED_MODES:
             profile_mode = str(parked["profile_mode"])
-        elif current_parking.lookup(session_id):  # a parked tab of the user's Chrome
+        elif current_parking.lookup(session_id):
+            if persist is not True:
+                raise ValueError("This name belongs to parked current Chrome work; use reattach explicitly "
+                                 "or choose another session_id instead of changing its profile.")
             profile_mode = "current"
-        elif not debugger_address and not profile_id:
+        elif persist is True and not debugger_address and not profile_id:
             raise ValueError(
                 f"persist=true on the new session '{session_id}' needs profile_mode: 'current' keeps a tab of "
                 "the user's Chrome open after this server exits, 'isolated' (or 'temporary') keeps the "
@@ -100,6 +103,16 @@ async def browser_navigate(
     """Navigate an open session to a URL, keeping its browser, profile and options."""
     def run() -> dict[str, Any]:
         session = _owned_session(session_id)
+        if session.profile_mode == "current":
+            normalized = browser_tools.validate_http_url(url)
+            with session.lock:
+                browser_tools._reset_session_runtime_state(session)
+                session.driver.get(normalized)
+                browser_tools._wait_until_ready(session.driver, timeout_seconds)
+                summary = browser_tools._page_summary(session.driver, session_id)
+                browser_tools._remember_parked(session_id, session)
+                return {**summary, "profile_mode": "current", "headless": False,
+                        "window_mode": "visible", "current_tab_id": session.current_tab_id}
         size: dict[str, int] = {}
         if session.profile_mode not in {"current", "attach"}:  # keep the viewport it has
             with session.lock:

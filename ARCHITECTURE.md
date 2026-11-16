@@ -7,6 +7,20 @@ facades. Existing callers and session locks remain there; leaf modules accept a 
 and explicit callbacks instead of importing either facade or accessing its globals.
 
 - `sessions/`: session models, activity badge lifecycle, owned-profile context overrides, the tab-label page source, and the parked (`persist=true`) session registry.
+
+Named owned isolated/temporary sessions opt into the existing durable parking registry by
+default; `persist:false` is the explicit disposable choice. Current/borrowed tabs retain
+their ownership rules and are never implicitly adopted. `persist_actions` combines the
+in-memory roster and durable parked rows for driverless discovery, with the actual profile,
+visibility, last title/redacted URL and a safe explicit resume action. Discovery never
+claims another session or acquires a busy session's driver lock. The headless default is
+unchanged; callers must honor a user's requested visible/current browser surface.
+Owned storage uses a deterministic hash directory and bounded regular marker, checked against
+the current registry token under the cross-process lock. A launching reservation precedes
+filesystem creation; descriptor publication precedes page-side setup. Recovery claims the
+token before attaching/relaunching, and failed launches retain parked storage. Fresh dead
+processes do not imply expiry. Cleanup requires the matching retiring token, contained marker
+and verified dead processes; unknown interrupted constructors are retained for inspection.
 - `actions/`: script execution, condition polling, render bootstrap source, click/typing verification and text-as-keys input.
 - `perception/`: element collection, the challenge probe and action page-script sources, and response budgets.
 - `cdp/`: request mock installation, navigation persistence, teardown, and reading the replacement Chrome recorded for a session's lost tab.

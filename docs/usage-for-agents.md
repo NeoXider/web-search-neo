@@ -46,6 +46,13 @@ default** (`WEB_SEARCH_NEO_FETCH_SOLVER` names a registered one).
 
 - A new session without `profile_mode` opens an isolated headless browser; ask
   for `profile_mode="current"` when the task needs the user's own Chrome.
+- Respect the requested browser surface: when the user says to work in their already-open
+  Chrome, reuse its visible tabs with `current`. Work the user wants to watch must be visible;
+  a hidden isolated browser is not the same surface. Do not silently change profiles.
+- Named isolated/temporary work persists by default; `persist:false` explicitly makes new
+  work disposable. After a reconnect read `browser_status.session_directory` (also in the
+  action index): choose by title/label and last URL, check profile/visibility/state, and use
+  the supplied `resume_action`. Do not start over merely because the active roster is empty.
 - Several agents and sessions share that Chrome through one bridge daemon, a tab
   each, and an agent that hangs delays only itself.
 - On a busy machine Chrome answers late and the server waits for it on its own
