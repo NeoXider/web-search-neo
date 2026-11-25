@@ -69,7 +69,7 @@ globalThis.setTimeout = (handler, ms, ...rest) => {
 globalThis.__sockets = sockets;
 globalThis.__setToken = source => { tokenSource = source; };
 globalThis.__fetchCalls = () => fetchCalls;
-globalThis.__fire = (name, detail) => (listeners[name] || []).forEach(handler => handler(detail));
+globalThis.__fire = (name, ...detail) => (listeners[name] || []).forEach(handler => handler(...detail));
 globalThis.__seedSession = items => Object.assign(sessionStore, items);
 globalThis.__seedLocal = items => Object.assign(localStore, items);
 globalThis.__session = () => sessionStore;

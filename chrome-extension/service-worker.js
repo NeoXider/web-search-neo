@@ -26,6 +26,8 @@ import {PROTOCOL_VERSION, advanceHandshake, bytesToHex, loadBridgeToken, newNonc
 import {controlMessage, pauseState, refuseWhilePaused} from "./control.js";
 import {createNodeRelay} from "./nodes.js";
 import {createDebuggerAttacher} from "./debugger-attach.js";
+import {createQuietUnload} from "./quiet-unload.js";
+import {ensureGroup, groupMap, serializeTab, waitForTab, windowForNewTab} from "./tab-groups.js";
 
 export {loadBridgeToken, parseBridgeToken} from "./bridge-auth.js";
 
@@ -166,103 +168,8 @@ const childSessions = new Map();
 const capture = new Map();
 // tabId -> ring buffer from events.js
 const buffers = new Map();
-let groupQueue = Promise.resolve();
 let restorePromise = null;
 let persistQueue = Promise.resolve();
-
-function serializeTab(tab, groupsById = new Map()) {
-  const group = groupsById.get(tab.groupId);
-  return {
-    id: tab.id,
-    window_id: tab.windowId,
-    index: tab.index,
-    active: Boolean(tab.active),
-    pinned: Boolean(tab.pinned),
-    audible: Boolean(tab.audible),
-    status: tab.status || null,
-    title: tab.title || "",
-    url: tab.url || tab.pendingUrl || "",
-    group_id: tab.groupId,
-    group: group?.title || null,
-  };
-}
-
-async function groupMap() {
-  const groups = await chrome.tabGroups.query({});
-  return new Map(groups.map(group => [group.id, group]));
-}
-
-async function waitForTab(tabId, timeoutMs = 20000) {
-  const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
-    const tab = await chrome.tabs.get(tabId);
-    if (tab.status === "complete") return tab;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  return chrome.tabs.get(tabId);
-}
-
-// Which window a new tab should open in. A tab meant to be seen goes where the
-// user is looking; a background tab does not, because the focused window is the
-// one they are working in and every tab we add there moves their tab strip under
-// their hands. In order of preference it joins the window that already holds our
-// own group - agent tabs then cluster in one place the user can ignore or close
-// as a unit - then any other window, and only then the focused one.
-//
-// Prefer a non-minimized window for new tabs without restoring any window.
-// Viewport capture uses the background video path; legacy surface captures may
-// still stall when the window is not presented on screen.
-//
-// Returning null means "let Chrome choose", which happens only when the browser
-// has no normal window at all - it can outlive its last one - and Chrome then
-// makes a window that raises itself. That is the one case where a background tab
-// cannot help being seen, and there is no alternative: a tab needs a window.
-async function windowForNewTab(group, active) {
-  const windows = await chrome.windows.getAll({windowTypes: ["normal"]});
-  if (!windows.length) return null;
-  const focused = windows.find(window => window.focused) || windows[0];
-  if (active) return focused.id;
-  const painted = window => window.state !== "minimized";
-  if (group) {
-    const groups = await chrome.tabGroups.query({});
-    const ours = groups.find(item =>
-      item.title === group
-        && windows.some(window => window.id === item.windowId && painted(window)),
-    );
-    if (ours) return ours.windowId;
-  }
-  // The focused window is the last resort, never "no window": a browser whose
-  // windows are all minimized still gets its tab somewhere that already exists,
-  // because the alternative is a brand new window putting itself in front.
-  const spare = windows.filter(window => !window.focused && painted(window));
-  return (spare[0] || focused).id;
-}
-
-async function ensureGroupUnlocked(tabId, title) {
-  if (!title) return null;
-  const tab = await chrome.tabs.get(tabId);
-  const groups = await chrome.tabGroups.query({windowId: tab.windowId});
-  let group = groups.find(item => item.title === title);
-  let groupId;
-  if (group) {
-    groupId = await chrome.tabs.group({groupId: group.id, tabIds: [tabId]});
-  } else {
-    groupId = await chrome.tabs.group({tabIds: [tabId]});
-    group = await chrome.tabGroups.update(groupId, {
-      title,
-      color: "purple",
-      collapsed: false,
-    });
-  }
-  if (group?.collapsed) await chrome.tabGroups.update(groupId, {collapsed: false});
-  return groupId;
-}
-
-async function ensureGroup(tabId, title) {
-  const operation = groupQueue.catch(() => {}).then(() => ensureGroupUnlocked(tabId, title));
-  groupQueue = operation;
-  return operation;
-}
 
 // MV3 evicts the worker and takes module state with it, so attachments and
 // child sessions are mirrored into chrome.storage.session.
@@ -277,6 +184,7 @@ async function restoreState() {
       for (const entry of stored.childSessions || []) {
         childSessions.set(`${entry.tabId}:${entry.url}`, {...entry, tabId: Number(entry.tabId)});
       }
+      quietUnload.restore(stored.quietUnload);
       for (const item of stored.capture || []) {
         capture.set(Number(item.tabId), {
           domains: new Set(item.domains || []),
@@ -298,6 +206,7 @@ function persistState() {
           attachedTabs: [...attachedTabs],
           requestMocks: [...requestMocks.entries()],
           childSessions: [...childSessions.values()],
+          quietUnload: quietUnload.serialize(),
           capture: [...capture.entries()].map(([tabId, state]) => ({
             tabId,
             domains: [...state.domains],
@@ -335,6 +244,10 @@ function capturesNetwork(tabId) {
 
 function forgetTab(tabId, dropBuffer = true) {
   attachedTabs.delete(tabId);
+  // The debugger took its page scripts with it; only a closed tab or a released
+  // session also forgets that the tab was marked (quiet-unload.js).
+  if (dropBuffer) quietUnload.forget(tabId);
+  else quietUnload.detached(tabId);
   if (dropBuffer) buffers.delete(tabId);
   capture.delete(tabId);
   requestMocks.delete(Number(tabId));
@@ -355,9 +268,15 @@ async function sendSafe(tabId, method, params = {}) {
 
 // Attach once per tab however many commands ask at once, and say how long it took
 // (debugger-attach.js). Everything below goes through this one function.
+// Tabs an agent drives never raise Chrome's "Close site?" prompt (quiet-unload.js).
+const quietUnload = createQuietUnload({
+  send: (tabId, method, params) => sendSafe(tabId, method, params),
+  ensure: tabId => debuggerAttacher.ensure(tabId),
+  persist: () => persistState(),
+});
 const debuggerAttacher = createDebuggerAttacher({
   chromeApi: () => chrome, version: DEBUGGER_VERSION, attachedTabs, restoreState, bufferFor,
-  forgetTab, persistState, sendSafe,
+  forgetTab, persistState, sendSafe, afterAttach: tabId => quietUnload.afterAttach(tabId),
 });
 const ensureDebugger = tabId => debuggerAttacher.ensure(tabId);
 
@@ -692,6 +611,14 @@ const commands = {
     return {removed: true, id: numericId};
   },
 
+  // Marks a tab the agent drives so Chrome's "Close site? Changes you made may
+  // not be saved" prompt never blocks it (quiet-unload.js). `enabled: false`
+  // hands the page its own beforeunload behaviour back (`restore_source`).
+  async "tabs.quietUnload"({tabId, enabled = true, source, restore_source: restoreSource}) {
+    if (enabled === false) return quietUnload.disable(tabId, restoreSource);
+    return quietUnload.enable(tabId, source);
+  },
+
   async "frames.resolve"({tabId, selector}) {
     return resolveFrame(Number(tabId), String(selector));
   },
@@ -1014,6 +941,13 @@ const EVENT_ROUTES = {
     pushEntry(buffer, "network", applyFailed(row, params));
   },
 
+  // A beforeunload confirmation on a tab the server marked quiet is answered
+  // with "leave"; any other dialog (alert, confirm, prompt) is left alone.
+  "Page.javascriptDialogOpening"(tabId, params) {
+    void quietUnload.onDialog(tabId, params).catch(error =>
+      console.warn(`bridge: could not answer the beforeunload prompt on tab ${tabId}`, error));
+  },
+
   "Target.detachedFromTarget"(tabId, params) {
     const sessionId = params.sessionId;
     if (sessionId) dropChildSessions(entry => entry.sessionId === sessionId);
@@ -1234,6 +1168,7 @@ async function detachAllTabs() {
   for (const tabId of tabIds) {
     await chrome.debugger.detach({tabId}).catch(() => {});
     forgetTab(tabId, false);
+    quietUnload.forget(tabId); // released on purpose: nothing may re-arm it on a later attach
   }
   return tabIds.length;
 }

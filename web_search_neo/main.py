@@ -29,7 +29,7 @@ from web_search_neo.fetch import content as fetch_content
 from web_search_neo import dispatch
 
 
-__version__ = "1.31.0"
+__version__ = "1.31.1"
 
 log = configure_server_log()  # per-user state dir; see log_setup.py
 
@@ -391,7 +391,7 @@ async def browser_open_page(
     timezone: str | None = None,
     locale: str | None = None,
     geolocation: dict[str, Any] | None = None,
-    persist: bool | None = None,
+    persist: bool | None = None, keep_beforeunload: bool | None = None,
 ) -> dict[str, Any]:
     """Open isolated by default; an existing session keeps its mode, current is explicit.
 
@@ -419,7 +419,7 @@ async def browser_open_page(
             timezone=timezone,
             locale=locale,
             geolocation=geolocation,
-            persist=persist,
+            persist=persist, keep_beforeunload=keep_beforeunload,
         )
     )
 
@@ -568,11 +568,11 @@ async def browser_attach_tab(
     tab_id: int,
     session_id: str = "default",
     agent_label: str | None = None,
-    label_tab: bool = True,
+    label_tab: bool = True, keep_beforeunload: bool | None = None,
 ) -> dict[str, Any]:
     """Attach a reusable MCP session to one existing Chrome tab without navigating it."""
     return await asyncio.to_thread(
-        browser_tools.attach_current_tab, tab_id, session_id, agent_label, label_tab
+        browser_tools.attach_current_tab, tab_id, session_id, agent_label, label_tab, keep_beforeunload
     )
 
 

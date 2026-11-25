@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>frame</title></head>
+<body>
+  <p>same-origin frame with its own unload guard</p>
+  <input id="inner" value="">
+  <script>
+    window.addEventListener("beforeunload", event => { event.preventDefault(); event.returnValue = ""; });
+  </script>
+</body></html>

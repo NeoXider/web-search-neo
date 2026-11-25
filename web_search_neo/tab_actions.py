@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Awaitable, Literal
 
-from web_search_neo import browser_tools, page_guards
+from web_search_neo import browser_tools, page_guards, quiet_unload
 from web_search_neo.sessions import windows
 
 # Steps the dispatcher observes; the page-opening ones with their own wrapper
@@ -91,7 +91,8 @@ def _prepare_tab(session: Any, session_id: str, never_set_up: bool, timeout_seco
     if not never_set_up:
         return
     for step in (lambda: browser_tools._register_render_bootstrap(session),
-                 lambda: page_guards.setup_owned(session, session_id)):
+                 lambda: page_guards.setup_owned(session, session_id),
+                 lambda: quiet_unload.setup(session)):
         try:
             step()
         except Exception:

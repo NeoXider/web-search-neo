@@ -28,7 +28,7 @@ import os
 import time
 from typing import Any
 
-from web_search_neo import browser_tools, owned_parking, page_guards, process_probe
+from web_search_neo import browser_tools, owned_parking, page_guards, process_probe, quiet_unload
 from web_search_neo.fetch.safety import redact_url
 from web_search_neo.sessions import owned_profiles, owned_recovery
 
@@ -38,7 +38,8 @@ OWNED_MODES = owned_parking.OWNED_MODES
 # Session fields a parked record carries across processes, so the continued
 # session neither registers its page scripts twice nor re-reports old tabs.
 _CARRIED = ("dialog_script_id", "dialog_policy", "dialog_prompt_text", "dialog_policy_set",
-            "render_bootstrap_registered", "download_dir")
+            "render_bootstrap_registered", "download_dir",
+            "keep_beforeunload", "quiet_unload_script_id", "quiet_unload_via")
 
 
 class ReattachRefused(ValueError):
@@ -164,6 +165,7 @@ def adopt(session_id: str, record: dict[str, Any]) -> Any:
     try:
         with session.lock:
             page_guards.setup_owned(session, session_id)
+            quiet_unload.setup(session, fresh_tab=bool(relaunched))
     except Exception as exc:
         logger.debug("Re-attached session '%s': page guards not restored: %s", session_id, exc)
     session.pending_notice = {"reattached": True, "browser_relaunched": relaunched, "reattach_note": (

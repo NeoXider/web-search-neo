@@ -20,6 +20,8 @@ export const CODE_FILES = [
   "tab-status.js",
   "jobs.js",
   "debugger-attach.js",
+  "quiet-unload.js",
+  "tab-groups.js",
   "code-hash.js",
 ];
 

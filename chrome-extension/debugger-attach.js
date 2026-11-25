@@ -19,6 +19,10 @@ const AUTO_ATTACH = {autoAttach: true, waitForDebuggerOnStart: false, flatten: t
 export function createDebuggerAttacher({
   chromeApi, version, attachedTabs, restoreState, bufferFor, forgetTab, persistState, sendSafe,
   now = () => Date.now(),
+  // Runs after every FRESH attachment, once the tab is ready for commands: what a debugger
+  // session carries (new-document scripts) starts empty, so whoever relies on it re-arms here
+  // (quiet-unload.js). Never fatal - the tab is usable without it.
+  afterAttach = async () => {},
 }) {
   const inFlight = new Map(); // tabId -> the attach that is running for it
   const timings = new Map();  // tabId -> how long its last attach took
@@ -91,6 +95,11 @@ export function createDebuggerAttacher({
     }
     attachedTabs.add(tabId);
     persistState();
+    try {
+      await afterAttach(tabId);
+    } catch (error) {
+      console.warn(`bridge: post-attach setup failed for tab ${tabId}`, error);
+    }
     const finished = now();
     return {
       tab_id: tabId, attached: true, reused: false,

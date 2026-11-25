@@ -357,7 +357,9 @@ companion popup's Reconnect (Restart companion when its service worker has
 stopped) is the one action; Reload on its card at chrome://extensions is the
 fallback.
 
-The bundled companion is version 1.31.0. Chrome does not refresh an unpacked
+The bundled companion is version 1.31.1 (it adds `tabs.quietUnload`, see
+"Dialogs, downloads, navigation"): reload it once for that to be live, with Reload
+on its card at `chrome://extensions` or by restarting Chrome. Chrome does not refresh an unpacked
 extension by itself, but from 1.3.1 the server does it instead: the worker
 understands a `runtime.reload` command, and `setup_current_chrome` sends it
 whenever the connected build is older than the bundled one. That only works for
@@ -1761,6 +1763,8 @@ reading it sends nothing.
 | `dialogs` | Reads the `alert`/`confirm`/`prompt` texts the page raised and sets how the next ones are answered: `policy: "accept"` (confirm -> true, prompt -> `prompt_text`) or `"dismiss"` (the default). Automatic in browsers the server launches; in your own Chrome only after the first `dialogs` call. A `click` reports the dialogs it raised. |
 | `downloads` | Lists the files the session downloaded. Browsers the server launches download into their own folder under the download directory, never into `~/Downloads`; a `click` reports the files it downloaded. |
 | `navigate` | Goes to a URL in an open session, keeping its browser, profile and viewport. `open` without `profile_mode` also keeps an existing session's mode. |
+
+Chrome's own "Close site? Changes you made may not be saved" confirmation (the page's `beforeunload` handler: a Gmail tab with a message open, any editor) never stops a tab a session drives. The tool's clicks and keystrokes are trusted input, which is what makes Chrome honour that prompt, and the prompt would otherwise freeze `open`, `navigate`, `reload`, back/forward and `close` until a human pressed Leave. A small page guard is installed for every later document and in the loaded one, in current Chrome and in the Selenium-backed modes alike; only `beforeunload` is touched, `alert`/`confirm`/`prompt` stay with `dialogs`. Pass `keep_beforeunload=true` to `open` or `attach_tab` to keep the page's own prompts for a task that wants them; the answer reports `keep_beforeunload`. An attached tab gets its own behaviour back when the session lets go of it, and a tab you opened yourself is never touched. Needs companion 1.31.1 for the in-browser layer (a dialog fallback and a re-arm after the debugger is detached); an older companion still gets the page guard. Background and proof: `docs/beforeunload-prompt.md`.
 
 ## Canvas and WebGL games
 

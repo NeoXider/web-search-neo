@@ -457,7 +457,7 @@ def test_open_and_attach_publish_persist_reattach_and_attach_alias():
 def test_the_attach_alias_dispatches_attach_tab(monkeypatch):
     seen = {}
 
-    def attach(tab_id, session_id, agent_label, label_tab):
+    def attach(tab_id, session_id, agent_label, label_tab, keep_beforeunload=None):
         seen.update(tab_id=tab_id, session_id=session_id)
         return {"success": True}
 

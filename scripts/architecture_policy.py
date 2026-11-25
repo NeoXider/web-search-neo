@@ -29,7 +29,9 @@ LEGACY_MAX_LINES = {
     # and the eased pointer approach to pointer_motion.py / actions/pointer_path.py; the
     # freed room also carries the session cap's "unlimited" parsing.
     # Lowered 8516 -> 8513 (1.30): the page-ready wait moved to page_ready.py.
-    "web_search_neo/browser_tools.py": 8513,
+    # Lowered 8513 -> 8497 (1.31.1): the chromedriver cache lookup moved to chromedriver_cache.py,
+    # which paid for the beforeunload guard hooks (quiet_unload.py holds the logic).
+    "web_search_neo/browser_tools.py": 8497,
     # Raised 2680 -> 2706 (2026-10-13) for the update_companion action and its tool:
     # the pull, the refusal rules and the reload all live in companion_update.py, so
     # this file only carries the call and what it says it refuses.
@@ -66,7 +68,9 @@ LEGACY_MAX_LINES = {
     # jobs.js's companion.jobsReport command; the jobs, Stop and ask answers live in jobs.js.
     # Lowered 1743 -> 1689 (2026-11-11, 1.30): the debugger attach lives in debugger-attach.js,
     # where it runs once per tab however many commands ask at once.
-    "chrome-extension/service-worker.js": 1689,
+    # Lowered 1689 -> 1624 (1.31.1): the tab and tab-group helpers moved to tab-groups.js, which
+    # paid for the beforeunload wiring (quiet-unload.js holds the logic).
+    "chrome-extension/service-worker.js": 1624,
     # Lowered 1163 -> 1162 (2026-10-21): the popup's nodes frames are answered by
     # node_link.py; the one-line hello_ack freed the room for that branch and for
     # the one call that starts this computer's node when the companion connects.

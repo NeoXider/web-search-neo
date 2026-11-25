@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>beforeunload fixture</title>
+</head>
+<body>
+  <!--
+    A page that asks Chrome to confirm leaving ("Close site? Changes you made
+    may not be saved"), the way Gmail, editors and form builders do. The prompt
+    needs sticky user activation, so a test must click or type into #draft with
+    trusted input first (CDP Input.dispatchMouseEvent / dispatchKeyEvent).
+
+    ?mode=eager      handler registered while the page loads (addEventListener)
+    ?mode=property   window.onbeforeunload = ...
+    ?mode=attribute  <body onbeforeunload> style handler through a setAttribute
+    ?mode=timeout    handler registered 400 ms after load, the Gmail pattern
+    ?mode=lazy-input handler registered on the first input event
+    ?mode=capture    capture-phase listener registered while loading
+    ?mode=frame      handler lives in a same-origin iframe (frame.html)
+    ?mode=none       no handler at all (the control)
+  -->
+  <h1>beforeunload fixture</h1>
+  <textarea id="draft" rows="4" cols="40" placeholder="unsaved draft"></textarea>
+  <p><a id="next" href="next.html">next page</a></p>
+  <pre id="log"></pre>
+  <script>
+    const mode = new URLSearchParams(location.search).get("mode") || "eager";
+    const state = (window.__fixture = {mode, registered: false, fired: 0, prompted: 0});
+    const log = text => { document.getElementById("log").textContent += text + "\n"; };
+    const handler = event => {
+      state.fired += 1;
+      event.preventDefault();
+      event.returnValue = "";
+      return "";
+    };
+    const register = how => {
+      if (how === "listener") window.addEventListener("beforeunload", handler);
+      else if (how === "capture") window.addEventListener("beforeunload", handler, true);
+      else if (how === "property") window.onbeforeunload = handler;
+      else if (how === "attribute") document.body.setAttribute("onbeforeunload", "return window.__fixtureAttribute(event)");
+      state.registered = true;
+      log("registered via " + how);
+    };
+    window.__fixtureAttribute = event => { state.fired += 1; event.preventDefault(); return ""; };
+    if (mode === "eager") register("listener");
+    else if (mode === "property") register("property");
+    else if (mode === "attribute") register("attribute");
+    else if (mode === "capture") register("capture");
+    else if (mode === "timeout") setTimeout(() => register("listener"), 400);
+    else if (mode === "lazy-input") {
+      document.getElementById("draft").addEventListener("input", () => {
+        if (!state.registered) register("listener");
+      }, {once: true});
+    } else if (mode === "frame") {
+      const frame = document.createElement("iframe");
+      frame.id = "child";
+      frame.src = "frame.html";
+      frame.width = 400;
+      frame.height = 80;
+      document.body.appendChild(frame);
+    }
+  </script>
+</body>
+</html>

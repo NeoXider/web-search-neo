@@ -183,6 +183,12 @@ class BrowserSession:
     dialog_policy: str = "dismiss"
     dialog_prompt_text: str = ""
     dialog_policy_set: bool = False
+    # quiet_unload.py: whether this session keeps the page's own "Close site?" prompts
+    # (``keep_beforeunload``; the default is a quiet tab), the new-document script that
+    # silences them in a Selenium window, and how the tab was marked ("companion" or "cdp").
+    keep_beforeunload: bool = False
+    quiet_unload_script_id: str | None = None
+    quiet_unload_via: str | None = None
     # frame_capture.py: the last capture's counter, hash and geometry.
     capture_seq: int = 0
     capture_hash: str | None = None

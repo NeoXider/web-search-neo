@@ -62,6 +62,11 @@ from web_search_neo import network_log as _network_log
 from web_search_neo import console_log as _console_log
 from web_search_neo import frame_capture as _frame_capture
 from web_search_neo import frame_health as _frame_health
+from web_search_neo import quiet_unload as _quiet_unload
+from web_search_neo.chromedriver_cache import (
+    cached_for_debugger as _cached_chromedriver_for_debugger,
+    latest_cached as _latest_cached_chromedriver,
+)
 from web_search_neo.sessions import roster as _roster
 from web_search_neo import page_guards as _page_guards
 from web_search_neo import script_results as _script_results
@@ -389,56 +394,6 @@ def _resolve_headless(profile_mode: str, headless: bool | None) -> bool:
     return bool(headless)
 
 
-def _cached_chromedriver_for_debugger(debugger_address: str | None) -> Path | None:
-    """Select a cached driver with the same Chrome major for reliable attach startup."""
-    if not debugger_address:
-        return None
-    try:
-        host, port = debugger_address.rsplit(":", 1)
-        connection = HTTPConnection(host, int(port), timeout=2)
-        try:
-            connection.request("GET", "/json/version")
-            response = connection.getresponse()
-            browser = str(json.loads(response.read()).get("Browser", ""))
-        finally:
-            connection.close()
-        match = re.search(r"Chrome/([0-9]+)", browser)
-        if not match:
-            return None
-        major = int(match.group(1))
-    except Exception:
-        return None
-    cache_root = Path(
-        os.getenv("SE_CACHE_PATH", str(Path.home() / ".cache" / "selenium"))
-    ).expanduser()
-    executable = "chromedriver.exe" if os.name == "nt" else "chromedriver"
-    candidates: list[tuple[tuple[int, ...], Path]] = []
-    for path in cache_root.glob(f"chromedriver/**/{executable}"):
-        try:
-            version = tuple(int(part) for part in path.parent.name.split("."))
-        except ValueError:
-            continue
-        if version and version[0] == major and path.is_file():
-            candidates.append((version, path))
-    return max(candidates, default=((), None), key=lambda item: item[0])[1]
-
-
-def _latest_cached_chromedriver() -> Path | None:
-    cache_root = Path(
-        os.getenv("SE_CACHE_PATH", str(Path.home() / ".cache" / "selenium"))
-    ).expanduser()
-    executable = "chromedriver.exe" if os.name == "nt" else "chromedriver"
-    candidates: list[tuple[tuple[int, ...], Path]] = []
-    for path in cache_root.glob(f"chromedriver/**/{executable}"):
-        try:
-            version = tuple(int(part) for part in path.parent.name.split("."))
-        except ValueError:
-            continue
-        if version and path.is_file():
-            candidates.append((version, path))
-    return max(candidates, default=((), None), key=lambda item: item[0])[1]
-
-
 def _driver_popen_kwargs() -> dict[str, Any]:
     """Selenium's popen_kw for chromedriver: no window; outlives the server in a persist launch."""
     return _process_probe.driver_popen_kwargs()
@@ -477,6 +432,9 @@ def create_driver(
     # Selenium cannot subscribe to CDP events, so console and network history are
     # recovered from Chrome's own logs instead.
     options.set_capability("goog:loggingPrefs", {"browser": "ALL", "performance": "ALL"})
+    # A page's "Close site? Changes you made may not be saved" confirmation must not hang
+    # driver.get / close / quit; alert, confirm and prompt keep the W3C default (quiet_unload.py).
+    options.set_capability("unhandledPromptBehavior", dict(_quiet_unload.UNHANDLED_PROMPT_BEHAVIOR))
     browser_user_agent = None
     if mode == "attach":
         options.debugger_address = address
@@ -1220,6 +1178,7 @@ def _apply_reported_follow(session_id: str, session: BrowserSession) -> None:
 def _reapply_tab_scripts(session: BrowserSession, session_id: str) -> None:
     """Best-effort: a new tab has none of the render/label/badge scripts of the old one."""
     for step in (lambda: _register_render_bootstrap(session),
+                 lambda: _quiet_unload.setup(session, fresh_tab=True),
                  lambda: _apply_tab_label(session, session_id, label_tab=session.label_tab),
                  lambda: _apply_tab_activity(session, session_id, label_tab=session.label_tab),
                  lambda: _apply_agent_presence(session, session_id)):
@@ -1330,6 +1289,7 @@ def _remember_parked(session_id: str, session: BrowserSession) -> None:
             "tab_id": int(session.current_tab_id), "browser_run": session.browser_run,
             "agent_label": session.agent_label, "owns_tab": True,
             "tab_group": session.tab_group, "label_tab": bool(session.label_tab),
+            "keep_beforeunload": bool(session.keep_beforeunload),
             "url": redact_url(session.last_url) if session.last_url else None,
         })
         session.parked_at = time.time()
@@ -1501,6 +1461,7 @@ def _adopt_parked_session(session_id: str, record: dict[str, Any]) -> BrowserSes
     session.owns_tab = True
     session.persist = True
     session.label_tab = bool(record.get("label_tab", True))
+    session.keep_beforeunload = bool(record.get("keep_beforeunload", False))
     session.last_url = record.get("url")
     with session.lock:
         _reapply_tab_scripts(session, session_id)
@@ -1927,6 +1888,7 @@ def _leave_claimed_tab(
     _remove_tab_activity(session)
     _remove_agent_presence(session)
     _page_guards.restore_dialogs(session)
+    _quiet_unload.restore(session)
     released = session.current_tab_id
     borrowed = session.driver
     driver = create_driver(
@@ -1998,8 +1960,14 @@ def open_page(
     geolocation: dict[str, Any] | None = None,
     persist: bool = False,
     owned_profile: dict[str, Any] | None = None,
+    keep_beforeunload: bool | None = None,
 ) -> dict[str, Any]:
     """Open a URL in a reusable rendered browser session.
+
+    A tab this session drives never raises Chrome's "Close site? Changes you made may
+    not be saved" prompt (it would stop the tab answering until a human clicked), so
+    navigations, reloads and closes complete. ``keep_beforeunload=true`` keeps the page's
+    own prompts for a task that wants them; omitted, a session keeps its earlier choice.
 
     ``persist=True`` here parks a current-Chrome tab: kept open when this MCP
     client exits, continued later by the same ``session_id``; an explicit close
@@ -2019,6 +1987,7 @@ def open_page(
     """
     normalized = validate_http_url(url)
     session_id = _validate_session_id(session_id)
+    keep_prompts = _quiet_unload.parse_keep_beforeunload(keep_beforeunload)
     width, height = _bounded_size(width, height)
     refresh = None
     if profile_mode in {"auto", "current"} and current_tab_id is None:
@@ -2060,6 +2029,8 @@ def open_page(
     )
     session.persist = session.persist or bool(persist)
     session.label_tab = bool(label_tab)
+    if keep_prompts is not None:
+        session.keep_beforeunload = keep_prompts
     # Read before the lock: taking it first would wait the other caller out and
     # then report an empty room. This is the moment two agents that both took the
     # default session id collide, so it is the moment worth naming.
@@ -2097,6 +2068,7 @@ def open_page(
                 )
             _register_render_bootstrap(session)
             _page_guards.setup_owned(session, session_id)  # own download folder, logged dialogs
+            _quiet_unload.setup(session)  # before the navigation: no "Close site?" prompt can hang it
             # Before the navigation, so the label script is already installed
             # when the new document's own scripts run.
             _apply_tab_label(session, session_id, label_tab=label_tab)
@@ -2129,6 +2101,7 @@ def open_page(
         return {
             **summary,
             "persist": session.persist,
+            "keep_beforeunload": session.keep_beforeunload,
             **parked_note,
             "render_mode": session.render_mode,
             "render_mode_restored": restored,
@@ -2371,8 +2344,13 @@ def attach_current_tab(
     session_id: str = "default",
     agent_label: str | None = None,
     label_tab: bool = True,
+    keep_beforeunload: bool | None = None,
 ) -> dict[str, Any]:
     """Attach a named MCP session to an existing Chrome tab without navigating it.
+
+    While attached, the tab never raises Chrome's "Close site?" prompt for the agent's
+    own navigations (``keep_beforeunload=true`` opts out); it gets the page's own
+    behaviour back when the session lets go of it.
 
     A claimed tab is the user's and is never parked across MCP clients; the one
     exception is the tab a parked session of the same ``session_id`` holds, which
@@ -2389,6 +2367,7 @@ def attach_current_tab(
     document immediately.
     """
     session_id = _validate_session_id(session_id)
+    keep_prompts = _quiet_unload.parse_keep_beforeunload(keep_beforeunload)
     with _sessions_lock:
         known = session_id in _sessions
     record = None if known else _parked_record(session_id)
@@ -2414,9 +2393,12 @@ def attach_current_tab(
         agent_label,
     )
     session.label_tab = bool(label_tab)
+    if keep_prompts is not None:
+        session.keep_beforeunload = keep_prompts
     try:
         with session.lock:
             _register_render_bootstrap(session)
+            _quiet_unload.setup(session)
             _apply_tab_label(session, session_id, label_tab=label_tab)
             _apply_tab_activity(session, session_id, label_tab=label_tab)
             _apply_agent_presence(session, session_id)
@@ -2425,6 +2407,7 @@ def attach_current_tab(
             return {
                 **summary,
                 "success": True,
+                "keep_beforeunload": session.keep_beforeunload,
                 **({"retired_parked": retired} if retired else {}),
                 **restore_note,
                 "headless": False,
@@ -8187,6 +8170,7 @@ def _clear_injected_state(
     # working in a tab that is theirs again.
     step("removing the agent badge", lambda: _remove_agent_presence(session))
     step("restoring the page's own dialogs", lambda: _page_guards.restore_dialogs(session))
+    step("restoring the page's own beforeunload behaviour", lambda: _quiet_unload.restore(session))
     if hasattr(session.driver, "execute_cdp_cmd"):
         _script_guard.clear_target_state(session, step)
         step("removing the tab activity marker", lambda: _remove_tab_activity(session))

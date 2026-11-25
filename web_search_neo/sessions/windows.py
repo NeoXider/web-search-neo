@@ -141,7 +141,8 @@ def listing(session: Any) -> list[dict[str, Any]]:
 def _save_state(session: Any, handle: str | None) -> None:
     if handle:
         session.window_state[handle] = {"dialog_script_id": session.dialog_script_id,
-                                        "render_bootstrap_registered": session.render_bootstrap_registered}
+                                        "render_bootstrap_registered": session.render_bootstrap_registered,
+                                        "quiet_unload_script_id": session.quiet_unload_script_id}
 
 
 def _load_state(session: Any, handle: str) -> bool:
@@ -149,6 +150,7 @@ def _load_state(session: Any, handle: str) -> bool:
     state = session.window_state.get(handle)
     session.dialog_script_id = (state or {}).get("dialog_script_id")
     session.render_bootstrap_registered = bool((state or {}).get("render_bootstrap_registered"))
+    session.quiet_unload_script_id = (state or {}).get("quiet_unload_script_id")
     return state is None
 
 

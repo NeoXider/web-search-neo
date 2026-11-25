@@ -66,6 +66,17 @@ attaches once per tab however many commands ask at the same moment and reports t
 timing through the `debugger.attach` command. `scripts/bridge_probe.py` times each bridge
 step on one blank background tab, which tells a broken bridge from a slow Chrome.
 
+`quiet_unload.py` keeps Chrome's "Close site?" (`beforeunload`) confirmation off the tabs a session
+drives: a page guard registered for every new document and run in the loaded one, plus - in
+current Chrome - the companion's `tabs.quietUnload` command (`chrome-extension/quiet-unload.js`),
+which marks the tab, re-arms the guard after every fresh debugger attach and answers a
+`beforeunload` dialog that still appears. The default is quiet; `keep_beforeunload=true` on `open`
+and `attach_tab` keeps the page's prompts. `Page.handleJavaScriptDialog` is used only inside the
+extension and is deliberately not in `ALLOWED_CDP_METHODS`. `chromedriver_cache.py` and
+`chrome-extension/tab-groups.js` were split out of `browser_tools.py` and `service-worker.js` to pay
+for it; both extension files are part of the code hash (`code-hash.js`, `chrome_bootstrap.CODE_FILES`).
+See `docs/beforeunload-prompt.md`.
+
 `scripts/architecture_policy.py` is the executable dependency allowlist. The AST checker
 resolves absolute and relative imports; a leaf may not import `main` or `browser_tools`.
 Third-party dependencies are named explicitly. Do not bypass boundaries with dynamic
