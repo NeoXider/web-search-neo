@@ -50,16 +50,18 @@ default** (`WEB_SEARCH_NEO_FETCH_SOLVER` names a registered one).
   Chrome, reuse its visible tabs with `current`. Work the user wants to watch must be visible;
   a hidden isolated browser is not the same surface. Do not silently change profiles.
 - Named isolated/temporary work persists by default; `persist:false` explicitly makes new
-  work disposable. After a reconnect read `browser_status.session_directory` (also in the
-  action index): choose by title/label and last URL, check profile/visibility/state, and use
+  work disposable. After a reconnect read the full `browser_status.session_directory`.
+  The action index carries a preview within its response budget. Choose by title/label and
+  last URL, check profile/visibility/state, and use
   the supplied `resume_action`. Do not start over merely because the active roster is empty.
 - Several agents and sessions share that Chrome through one bridge daemon, a tab
   each, and an agent that hangs delays only itself.
-- On a busy machine Chrome answers late and the server waits for it on its own
-  (the debugger attach up to `WSN_ATTACH_TIMEOUT`, default 60 s; built-in
-  timeouts while Chrome answers slowly or the CPU is above 80 %). If a call still
-  times out: retry once, raise `timeout_seconds` on `open` for a heavy page, and
-  time the bridge with `python scripts/bridge_probe.py` before calling it broken.
+- If current Chrome is unavailable, read `browser_status.current_chrome.health`.
+  The explicit `launch_chrome` action starts the usual profile if closed.
+  `setup_current_chrome` gives the installation steps if the worker is disconnected.
+- The default debugger attach starts at 60 seconds and grows up to 240 seconds
+  while Chrome answers the tab probe. Use `attach_timeout_seconds` to set the
+  attach budget on a call and `timeout_seconds` on `open` for a slow page load.
 - A banner appears on driven tabs when the profile is not isolated; run isolated
   modes when the banner would be seen by someone.
 - Sessions are per profile; keep the one you were given, name new ones, and park

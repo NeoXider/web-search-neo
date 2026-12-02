@@ -42,6 +42,25 @@ from typing import Any
 CONTRACT_BUDGET = 15_100
 
 
+def add_session_preview(capabilities: dict[str, Any], rows: list[dict[str, Any]]) -> None:
+    """Keep complete session records in browser_status when the eager contract fills up."""
+    discovery = capabilities["discovery"]
+    discovery["sessions"] = rows
+    limit = CONTRACT_BUDGET - 101  # the compact API reserves 100 characters below the ceiling
+    if len(json.dumps(capabilities)) <= limit:
+        return
+    discovery["sessions"] = preview = []
+    discovery["sessions_omitted"] = len(rows)
+    remaining = limit - len(json.dumps(capabilities))
+    for row in rows:
+        cost = len(json.dumps(row)) + (2 if preview else 0)
+        if cost > remaining:
+            break
+        preview.append(row)
+        remaining -= cost
+    discovery["sessions_omitted"] -= len(preview)
+
+
 def budget_usage(capabilities: dict[str, Any]) -> dict[str, Any]:
     """Where the contract's characters actually go, largest section first."""
     sizes = {key: len(json.dumps(value, ensure_ascii=False)) for key, value in capabilities.items()}

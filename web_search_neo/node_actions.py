@@ -19,6 +19,7 @@ import time
 from typing import Any, Literal
 
 from mcp.server.fastmcp import Image
+from mcp.types import CallToolResult, ImageContent, TextContent
 
 from web_search_neo import browser_tools, plugins
 from web_search_neo.fetch.safety import download_root
@@ -86,9 +87,14 @@ def local_status() -> dict[str, Any]:
 
 
 def encode(value: Any) -> Any:
+    if isinstance(value, CallToolResult):
+        return encode(value.content)
+    if isinstance(value, TextContent):
+        return value.text
     if isinstance(value, Image):
-        content = value.to_image_content()
-        return {IMAGE_KEY: {"data": content.data, "mime_type": content.mimeType}}
+        value = value.to_image_content()
+    if isinstance(value, ImageContent):
+        return {IMAGE_KEY: {"data": value.data, "mime_type": value.mimeType}}
     if isinstance(value, (list, tuple)):
         return [encode(item) for item in value]
     if isinstance(value, dict):

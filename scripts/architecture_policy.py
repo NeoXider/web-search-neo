@@ -31,7 +31,8 @@ LEGACY_MAX_LINES = {
     # Lowered 8516 -> 8513 (1.30): the page-ready wait moved to page_ready.py.
     # Lowered 8513 -> 8497 (1.31.1): the chromedriver cache lookup moved to chromedriver_cache.py,
     # which paid for the beforeunload guard hooks (quiet_unload.py holds the logic).
-    "web_search_neo/browser_tools.py": 8497,
+    # 1.32: companion startup and debugger-banner guidance live beside bootstrap.
+    "web_search_neo/browser_tools.py": 8448,
     # Raised 2680 -> 2706 (2026-10-13) for the update_companion action and its tool:
     # the pull, the refusal rules and the reload all live in companion_update.py, so
     # this file only carries the call and what it says it refuses.
@@ -45,7 +46,7 @@ LEGACY_MAX_LINES = {
     # which also holds the script-layer checks; the runner is macro_flow.py, expressions
     # macro_expr.py, background jobs macro_jobs.py. What stayed here is the op routing.
     # Lowered 2506 -> 2503 (2026-10-24, jobs/schedules/ask): the script ops route to macro_ops.py.
-    "web_search_neo/main.py": 2503,
+    "web_search_neo/main.py": 2500,
     # Raised 2681 -> 2686 for the aria-hidden majority hint in page_text exclusions.
     # Raised 2686 -> 2703 (2026-10-24, find for agents): the query reading and the fact
     # answer live in perception/find_terms.py; this file carries the hooks, the two
@@ -56,7 +57,7 @@ LEGACY_MAX_LINES = {
     # configurable. Came in with the rebase; the ratchet follows the file.
     # Lowered 2075 -> 2072 (1.30): the attach and the waiting live in bridge_attach.py
     # and bridge_patience.py.
-    "web_search_neo/chrome_bridge.py": 2072,
+    "web_search_neo/chrome_bridge.py": 2071,
     # Raised 1734 -> 1738 (2026-10-13) for the popup Update button's message: it
     # reuses the reload command the daemon already had, so this is one branch.
     # Raised 1738 -> 1741 (2026-10-21) for the popup's Computers tab and Take over: one

@@ -27,12 +27,54 @@ from pathlib import Path
 from typing import Any
 
 from web_search_neo import bridge_auth
+from web_search_neo.chrome_availability import companion_health
 from web_search_neo.extension_path import EXTENSION_DIR
 from web_search_neo.chrome_bridge import CHROME_EXTENSION_ID, get_chrome_bridge
 
 
 EXTENSION_NAME = "Web Search Neo Companion"
 _SELF_UPDATE_POLL_SECONDS = 0.25
+
+
+# Why the user sees "Web Search Neo Companion started debugging this browser"
+# on driven tabs, and the only way to silence it. The banner is Chrome's own
+# mandatory security UI for chrome.debugger: no extension, flag, or dismissal
+# removes it while a debugger is attached, and pressing its Cancel detaches the
+# debugger - the tab stops answering the agent until the next action attaches
+# again, which brings the banner back. That close-reopen loop is the platform
+# working as designed, not a companion defect. The single supported silence is
+# launching Chrome itself with --silent-debugger-extension-api, which only the
+# person at the keyboard can do (no program may add a flag to a running
+# Chrome). Relay this verbatim instead of retrying, re-attaching, or detaching:
+# none of those remove the banner while the tab is being driven.
+DEBUG_BANNER = {
+    "what": (
+        "Chrome shows 'Web Search Neo Companion started debugging this browser' "
+        "on every tab an agent is driving. It is Chrome's mandatory banner for "
+        "chrome.debugger and cannot be dismissed while the tab is driven: its "
+        "Cancel detaches the debugger, the tab stops answering, and the next "
+        "agent action re-attaches and the banner returns."
+    ),
+    "silence": (
+        "Quit Chrome completely and launch it once with the "
+        "--silent-debugger-extension-api flag; the banner then never appears "
+        "for extension-driven tabs."
+    ),
+    "steps": [
+        "Windows: quit every Chrome window, then run: "
+        'chrome.exe --silent-debugger-extension-api (or add the flag after the '
+        'target in the shortcut properties, e.g. "C:\\Program Files\\Google\\'
+        'Chrome\\Application\\chrome.exe" --silent-debugger-extension-api).',
+        "macOS: quit Chrome, then run: "
+        "open -a 'Google Chrome' --args --silent-debugger-extension-api.",
+        "Linux: quit Chrome, then run: "
+        "google-chrome --silent-debugger-extension-api.",
+    ],
+    "alternative": (
+        "Drive Selenium modes instead (profile_mode temporary/persistent/isolated): "
+        "a browser the server starts itself shows no banner at all."
+    ),
+}
 
 
 def prepare_bridge_token() -> dict[str, Any]:
@@ -192,23 +234,15 @@ def _guidance(state: dict[str, Any], manifest_error: str) -> dict[str, Any]:
                 "without a click."
             ),
         }
-    return {
-        "steps": manual_steps(),
-        "next": (
-            "The companion is not connected. No program can install an unpacked "
-            "extension into the Chrome the user already has open, so show these "
-            "numbered steps verbatim and let them do it. Selenium modes "
-            "(profile_mode temporary/persistent) need no extension at all."
-        ),
-    }
+    return {"steps": manual_steps(), "next": "Open chrome://extensions and follow manual_steps."}
 
 
 def setup_current_chrome(wait_seconds: float = 1.0) -> dict[str, Any]:
     """Prepare the companion and report exactly what is still missing.
 
     It writes the shared secret, compares the bundled build with the connected
-    one, and returns the manual steps. It opens no page and reads no browsing
-    data; its one effect on a browser is reloading a companion that is out of
+    one, and returns the manual steps. It opens no page; its one effect on
+    a browser is reloading a companion that is out of
     date, which is the only part of installing that a machine is allowed to do.
     Raise ``wait_seconds`` when calling right after the user pressed Load
     unpacked, so the companion has time to reach the bridge.
@@ -229,19 +263,37 @@ def setup_current_chrome(wait_seconds: float = 1.0) -> dict[str, Any]:
     bridge = get_chrome_bridge()
     bridge.start()
     status = bridge.status(wait)
+    health = companion_health(bridge, status)
+    status["health"] = health
     state = _companion_state(status, expected_version)
 
     # A stale worker is the one case a machine can still fix on its own: since
     # 1.3.1 the companion can re-read its own folder, so try that before asking
     # a person to press a button Chrome only exposes to them.
     self_update: dict[str, Any] = {}
-    if state["update_required"]:
+    if state["update_required"] and health["state"] == "ready":
         self_update = _reload_companion(bridge, expected_version)
         if self_update.get("self_update") == "done":
             status = bridge.status(1.0)
+            health = companion_health(bridge, status)
+            status["health"] = health
             state = _companion_state(status, expected_version)
 
     guidance = _guidance(state, manifest_error)
+    if health["state"] != "ready":
+        state["ready"] = False
+        if not manifest_error:
+            if health["state"] == "companion_disconnected":
+                guidance = {"steps": manual_steps(), "next": (
+                    f"Chrome is running, but the companion is disconnected on port {status.get('port', 8765)}. "
+                    "Open chrome://extensions and follow manual_steps."
+                )}
+            elif health["state"] in {"chrome_not_running", "companion_unresponsive"}:
+                guidance["next"] = health["message"]
+            elif health["state"] == "chrome_process_unknown":
+                guidance["next"] = "Chrome process status is unknown. Open chrome://extensions and follow manual_steps."
+            if health["state"] == "companion_unresponsive":
+                guidance["steps"] = []
 
     result: dict[str, Any] = {
         "success": bool(state["ready"] or not manifest_error),
@@ -251,6 +303,7 @@ def setup_current_chrome(wait_seconds: float = 1.0) -> dict[str, Any]:
         "manual_steps": guidance["steps"],
         "next": guidance["next"],
         "current_chrome": status,
+        "state": health["state"],
         # Driving a tab always raises Chrome's own debugging banner; say so
         # where the human will read it, with the one supported silence.
         "debug_banner": {

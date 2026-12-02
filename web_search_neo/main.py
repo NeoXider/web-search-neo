@@ -11,8 +11,11 @@ from mcp.server.fastmcp import FastMCP, Image
 from pydantic import Field, ValidationError
 
 from web_search_neo.contract.notes import _SERVER_INSTRUCTIONS, _ARGUMENT_RECOVERY
+from web_search_neo.contract.budget import add_session_preview
 from web_search_neo.contract.param_docs import annotate as annotate_params
 from web_search_neo import bridge_daemon, node_actions, run_modes
+from web_search_neo.bridge_attach import run_with_attach_limit
+from web_search_neo.chrome_availability import WindowMode, ensure_browser
 from web_search_neo import browser_tools
 from web_search_neo import chrome_bridge, companion_update, extra_actions, persist_actions, screen_state, tab_actions
 from web_search_neo import macro_check, macro_flow, macro_ops, macros
@@ -21,7 +24,7 @@ from web_search_neo import msp_search
 from web_search_neo import plugins
 from web_search_neo import shim_bypass
 from web_search_neo.log_setup import configure_server_log
-from web_search_neo.mcp_compat import ReportingFastMCP, registered_tool, publish_action_envelope
+from web_search_neo.mcp_compat import ReportingFastMCP, registered_tool, publish_action_envelope, info_result
 from web_search_neo.action_calls import ACTION_KEY_ALIASES, unsupported_action_error
 from web_search_neo.web_client import clamp_timeout, request
 from web_search_neo.fetch import api as fetch_api
@@ -29,7 +32,7 @@ from web_search_neo.fetch import content as fetch_content
 from web_search_neo import dispatch
 
 
-__version__ = "1.31.1"
+__version__ = "1.32.0"
 
 log = configure_server_log()  # per-user state dir; see log_setup.py
 
@@ -392,6 +395,7 @@ async def browser_open_page(
     locale: str | None = None,
     geolocation: dict[str, Any] | None = None,
     persist: bool | None = None, keep_beforeunload: bool | None = None,
+    auto_launch: bool = False, window_mode: WindowMode = "normal", attach_timeout_seconds: float | None = None,
 ) -> dict[str, Any]:
     """Open isolated by default; an existing session keeps its mode, current is explicit.
 
@@ -399,7 +403,7 @@ async def browser_open_page(
     persist=true also parks self-opened current tabs; reattach continues parked work.
     Fingerprint overrides apply only to owned browsers. headless=false is visible.
     """
-    return await asyncio.to_thread(
+    return await run_with_attach_limit(attach_timeout_seconds,
         functools.partial(
             persist_actions.open_page,
             url,
@@ -420,6 +424,7 @@ async def browser_open_page(
             locale=locale,
             geolocation=geolocation,
             persist=persist, keep_beforeunload=keep_beforeunload,
+            **({"auto_launch": True, "window_mode": window_mode} if auto_launch else {}),
         )
     )
 
@@ -544,18 +549,16 @@ async def browser_setup_current_chrome(wait_seconds: float = 1.0) -> dict[str, A
 
 
 @mcp.tool()
+async def browser_launch_chrome(window_mode: WindowMode = "normal", wait_seconds: float = 30.0) -> dict[str, Any]:
+    return await asyncio.to_thread(ensure_browser, chrome_bridge.get_chrome_bridge(), window_mode, wait_seconds)
+
+
+@mcp.tool()
 async def browser_update_companion() -> dict[str, Any]:
     """Pull this checkout, reinstall when that is what changed, reload the companion.
 
-    An unpacked Chrome extension cannot update itself - a service worker has no git and
-    no filesystem, and its own reload only re-reads the folder it was loaded from. This
-    server can run git, so it does the pull and the companion then reloads onto those
-    files. It refuses instead of forcing: a checkout with uncommitted tracked changes is
-    not pulled, a branch that diverged from its upstream is not merged or rebased, nothing
-    runs while an agent is driving a tab (a reload detaches those sessions), and a server
-    installed from a wheel says so rather than pretending. After a pull that changed
-    Python code this process still runs the code it started with - ``server_restart_note``
-    says which parts are current and which are not.
+    Requires a clean, fast-forwardable checkout with no driven tabs. Python changes
+    take effect after restart, as reported by ``server_restart_note``.
     """
     return await asyncio.to_thread(
         companion_update.update_companion,
@@ -568,18 +571,18 @@ async def browser_attach_tab(
     tab_id: int,
     session_id: str = "default",
     agent_label: str | None = None,
-    label_tab: bool = True, keep_beforeunload: bool | None = None,
+    label_tab: bool = True, keep_beforeunload: bool | None = None, attach_timeout_seconds: float | None = None,
 ) -> dict[str, Any]:
     """Attach a reusable MCP session to one existing Chrome tab without navigating it."""
-    return await asyncio.to_thread(
-        browser_tools.attach_current_tab, tab_id, session_id, agent_label, label_tab, keep_beforeunload
+    return await run_with_attach_limit(
+        attach_timeout_seconds, browser_tools.attach_current_tab, tab_id, session_id, agent_label, label_tab, keep_beforeunload
     )
 
 
 @mcp.tool()
-async def browser_reattach(session_id: str) -> dict[str, Any]:
+async def browser_reattach(session_id: str, attach_timeout_seconds: float | None = None) -> dict[str, Any]:
     """Continue a persist=true session an earlier MCP client left parked, by session_id."""
-    return await asyncio.to_thread(persist_actions.reattach, session_id)
+    return await run_with_attach_limit(attach_timeout_seconds, persist_actions.reattach, session_id)
 
 
 @mcp.tool()
@@ -1305,7 +1308,7 @@ async def browser_submit_form(
     ))
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 async def browser_screenshot(
     session_id: str = "default",
     width: int | None = None,
@@ -1916,6 +1919,7 @@ _ACTIONS: dict[str, ActionSpec] = {
         _action("fetch_many", fetch_urls_text, "fetch", "Read several pages concurrently as text."),
         _action("http_request", http_request, "fetch", "Send any HTTP request without a browser; 4xx/5xx return status; vary sweeps header/query/body deltas."),
         _action("open", browser_open_page, "session", "Open a URL in a named browser session."),
+        _action("launch_chrome", browser_launch_chrome, "session", "Start current Chrome."),
         _action(
             "open_many", browser_open_pages, "session", "Open several URLs in independent sessions at once."
         ),
@@ -2225,6 +2229,7 @@ def _capabilities(action_name: str | None = None, full_schemas: bool = False) ->
     """Return the whole agent-facing contract, one action's schema, or one topic's."""
     if action_name is not None:
         selected = action_name.strip().lower()
+        selected = "browser_status" if selected == "status" else selected
         selected = _ACTION_NAME_ALIASES.get(selected, selected)
         spec = _ACTIONS.get(selected)
         if spec is None:
@@ -2270,13 +2275,7 @@ def _capabilities(action_name: str | None = None, full_schemas: bool = False) ->
         "server": "Web Search Neo",
         "version": __version__,
         "public_tools": ["web_info", "web_action"],
-        "how": (
-            "web_info(topic=...) reads state; web_action(actions=[...]) runs 1-32 "
-            "ordered objects, each with required canonical action from web_info(topic='actions'); "
-            "other keys are its parameters (url, session_id, ...). "
-            "type/name/tool/command/op/operation/method aliases are accepted. "
-            "One session_id is one page. No external skill is needed."
-        ),
+        "how": "Read with web_info(topic=...). Run 1-32 ordered actions with web_action(actions=[...]).",
         "info_topics": _INFO_TOPICS,
         "actions": _action_index(),
         "action_groups": groups,
@@ -2296,7 +2295,7 @@ def _capabilities(action_name: str | None = None, full_schemas: bool = False) ->
             "captcha_modes": ["fallback", "manual"],
         },
         "discovery": {
-            "sessions": occupancy.get("session_directory", []),
+            "session_directory": "browser_status",
             "next_call": "web_info",
             "topic": "action_schema",
             "params_example": {"action": "input"},
@@ -2310,6 +2309,7 @@ def _capabilities(action_name: str | None = None, full_schemas: bool = False) ->
             ),
         },
     }
+    add_session_preview(document, occupancy.get("session_directory", []))
     if full_schemas:
         document["schemas"] = {
             name: (lambda doc: doc.get("input_schema") or doc["action_form"]["input_schema"])(
@@ -2342,10 +2342,7 @@ _TOPIC_HANDLERS = {
 }
 
 
-_stamp_now = msp_date_time.stamp_now  # every web_info answer carries the local time as "now"
-
-
-@mcp.tool()
+@mcp.tool(structured_output=False)
 async def web_info(
     topic: Literal[
         "capabilities",
@@ -2354,6 +2351,7 @@ async def web_info(
         "actions",
         "search_status",
         "browser_status",
+        "status",
         "browser_tabs",
         "page_outline",
         "page_text",
@@ -2379,8 +2377,10 @@ async def web_info(
     payloads) also carries the current local date/time and UTC-offset region
     under the top-level ``now`` key.
     """
-    if node_actions.wants_remote(node):  # the whole read runs on that computer
-        return await node_actions.forward(node, "web_info", {"topic": topic, "params": params})
+    if topic == "status":
+        topic = "browser_status"
+    if node_actions.wants_remote(node):
+        return info_result(await node_actions.forward(node, "web_info", {"topic": topic, "params": params}), stamp=False)
     arguments = dict(params or {})
     if topic == "capabilities":
         unknown = set(arguments) - {"full_schemas"}
@@ -2391,7 +2391,7 @@ async def web_info(
         full_schemas = arguments.get("full_schemas", False)
         if not isinstance(full_schemas, bool):
             raise ValueError("full_schemas must be a boolean")
-        return _stamp_now(_capabilities(full_schemas=full_schemas))
+        return info_result(_capabilities(full_schemas=full_schemas))
     if topic == "action_schema":
         # params.topic is accepted as an alias: what is being described may be an
         # info topic, and naming one under the key "action" reads as a mistake.
@@ -2404,7 +2404,7 @@ async def web_info(
                 "action_schema requires params.action: an action name for web_action, "
                 f"or an info topic name. Topics: {sorted(_TOPIC_HANDLERS)}"
             )
-        return _stamp_now(_capabilities(named or alias))
+        return info_result(_capabilities(named or alias))
     handler = _TOPIC_HANDLERS.get(topic)
     if handler is None:
         raise ValueError(
@@ -2412,7 +2412,7 @@ async def web_info(
         )
     validated = _validate_arguments(handler.__name__, f"topic '{topic}'", arguments)
     try:
-        return _stamp_now(await handler(**validated))
+        return info_result(await handler(**validated))
     except Exception as exc:
         # Info reads hit the same dead tabs actions do (a page_text right after
         # the navigation that dropped the tab), so they get the same translation
@@ -2425,7 +2425,7 @@ async def web_info(
                 and topic in _READ_TOPICS_AFTER_TAB_FOLLOW):
             raise translated from exc
     try:  # a pure read cannot double an effect: answer from the tab that took over
-        return _stamp_now(await handler(**validated))
+        return info_result(await handler(**validated))
     except Exception as again:
         raise (await asyncio.to_thread(browser_tools.translate_stale_tab_error, sid, again)) from again
 
@@ -2485,9 +2485,6 @@ def main() -> None:
     mode_exit = run_modes.run(sys.argv[1:], __version__)  # --bridge [--stop], --node [--stop|--key]
     if mode_exit is not None:
         raise SystemExit(mode_exit)
-    # Plugins (WEB_SEARCH_NEO_PLUGINS or entry points) may add actions, info
-    # topics, and search providers before the surface is published; the bridge
-    # daemon above publishes no MCP surface and never loads them.
     plugins.load_plugins()
     publish_action_envelope(mcp, legacy_mcp, _ACTIONS, _ACTION_KEY_ALIASES)
     browser_tools.start_current_chrome_bridge()

@@ -56,8 +56,11 @@ keeps the tab-claim register (`bridge_claims.py` holds its pure rules);
 sent by a thread of its own, so a client that stopped reading stalls nobody but itself and
 one that falls 256 MB behind is disconnected. `chrome_bridge.py` is the client of that
 daemon and the WebDriver-shaped driver above it. `bridge_attach.py` is the explicit
-debugger attach a session makes as soon as its tab exists (`WSN_ATTACH_TIMEOUT`), and
-`bridge_patience.py` decides how long a built-in limit waits for a busy machine: it times
+debugger attach a session makes as soon as its tab exists. Its default budget extends
+from 60 to 240 seconds while a read-only probe answers. `attach_timeout_seconds`
+or `WSN_ATTACH_TIMEOUT` sets a fixed budget. `chrome_availability.py` handles local
+process detection, the companion health probe, and explicit default-profile startup.
+`bridge_patience.py` decides how long other built-in limits wait for a busy machine: it times
 the cheapest commands, reads the machine's CPU load when a limit runs out, and never
 extends a limit the caller chose. `page_ready.py` is the wait `open` makes for
 `document.readyState`: short polls inside the caller's `timeout_seconds`, an unanswered

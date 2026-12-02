@@ -185,6 +185,8 @@ def open_page(url: str, session_id: str = "default", **options: Any) -> dict[str
                               session_id != "default" and mode in OWNED_MODES)
     resolved = (browser_tools.resolve_profile_mode(options.get("profile_mode", "auto"), options.get("headless"))
                 if options.get("persist") else None)
+    if options.get("auto_launch") and resolved in OWNED_MODES:
+        raise ValueError("auto_launch needs profile_mode=current")
     if resolved not in OWNED_MODES:
         if options.get("persist") is False and _live(session_id) is None and owned_parking.read(session_id):
             raise ValueError("This session is parked; reattach it or choose another name for ephemeral work.")

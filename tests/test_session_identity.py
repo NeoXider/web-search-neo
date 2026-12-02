@@ -32,6 +32,10 @@ class _Companion:
             "daemon": {"linked": self.connected, "version": None, "pid": None},
         }
 
+    def request(self, method: str, timeout: float) -> dict:
+        assert method == "runtime.health"
+        return {"normal_windows": 1}
+
     def release_tab(self, tab_id: int, timeout: float = 5.0) -> dict:
         # The daemon drops the whole claim registry when the run changes, so a
         # release aimed at the old id could only hit a claim made since, in the

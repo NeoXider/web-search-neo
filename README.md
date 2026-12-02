@@ -357,7 +357,7 @@ companion popup's Reconnect (Restart companion when its service worker has
 stopped) is the one action; Reload on its card at chrome://extensions is the
 fallback.
 
-The bundled companion is version 1.31.1 (it adds `tabs.quietUnload`, see
+The bundled companion is version 1.32.0 (`tabs.quietUnload` is described in
 "Dialogs, downloads, navigation"): reload it once for that to be live, with Reload
 on its card at `chrome://extensions` or by restarting Chrome. Chrome does not refresh an unpacked
 extension by itself, but from 1.3.1 the server does it instead: the worker
@@ -383,6 +383,29 @@ The bridge accepts only the fixed bundled extension ID, binds only to loopback, 
 A badge reading `OFF` means this companion is not connected and authenticated, which is usually — but not only — because nothing is listening on the bridge port: no daemon has been started since the machine booted, the last one exited after its idle window, or it was stopped with `--bridge --stop`. That is the normal state of a machine on which no MCP server has run yet, not a fault — but it is no longer the state between two agent calls, which is what it was when the port lived inside the MCP server. The badge also reads `OFF` in two cases where the port is very much held: when the daemon refused this companion's token, and when a companion in a second Chrome profile authenticated later and displaced it. So `OFF` is not by itself a reason to start a daemon — read `web_info(topic="browser_status")` and `bridge-daemon.log` before concluding the port is free. While nothing listens, the worker retries with an exponential backoff — about 1.5 seconds after the first failure, doubling to a ceiling of one minute, and dropping back to the floor the moment a handshake verifies. Chrome suspends an idle service worker after roughly thirty seconds, which is why the longer waits are `chrome.alarms` rather than timers: a timer that long would die with the worker. Chrome also logs every refused attempt as an extension error of ours and an extension cannot suppress that, so a red **Errors** button on the card of an idle machine is expected; before 1.3.1 the worker retried every two seconds and could fill that page with hundreds of identical `ERR_CONNECTION_REFUSED` lines. Starting the browser or reloading the extension resets the schedule, and the popup's **Reconnect** button retries immediately.
 
 Keep the companion enabled in one Chrome profile at a time. The bridge holds exactly one companion connection and the most recent authenticated one wins, so a second profile with the companion enabled quietly takes the agent's tabs with it.
+
+### Diagnose or start current Chrome
+
+Read `web_info(topic="browser_status")` (alias `status`) and check
+`current_chrome.health.state`. If Chrome is closed, run `{"action":"launch_chrome"}`.
+If Chrome is running but the companion is disconnected, run
+`{"action":"setup_current_chrome"}` for the extension setup on port 8765.
+If the connected companion stays unresponsive, reload it at `chrome://extensions`.
+
+Pass `auto_launch:true` explicitly on a current Chrome `open`.
+
+```json
+{"actions":[{"action":"open","url":"https://example.com","profile_mode":"current","auto_launch":true,"attach_timeout_seconds":240}]}
+```
+
+Chrome uses its usual user data and startup profile. `launch_chrome` waits up to
+30 seconds for the companion by default (`wait_seconds` accepts 1–180) and
+reuses an existing process without opening another window. Use
+`window_mode:"minimized"` on Windows with either call. The standalone
+`launch_chrome` also accepts `window_mode:"hidden"` for Chrome's background
+startup. The worker's ability to stay running depends on configuration and
+platform behavior. When the result reports `normal_windows:0`, open a normal
+Chrome window before driving tabs. [Chromium startup behavior](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/chrome/browser/ui/startup/startup_browser_creator.cc)
 
 ### Dynamic companion widget
 
@@ -593,16 +616,14 @@ with `cdp.send timed out` although nothing was wrong. Measured with the CPU at
 its debugger, a tenth of that on an idle machine. Since 1.30 the server allows for
 it on its own:
 
-- **The debugger attach is its own step.** A session attaches as soon as its tab
-  exists - a new tab or one claimed with `attach_tab` - and waits for that one
-  step up to `WSN_ATTACH_TIMEOUT` seconds (default 60, clamped to 5-600). Every
-  later command keeps its usual timeout against a tab that is already attached. If
-  the attach never answers, the tab opened for the session is closed rather than
-  left behind as a blank orphan, and the error says Chrome is slow and names the
-  setting. The companion attaches once per tab however many commands ask at the
-  same moment and reports how long it took; a companion older than 1.30 does not
-  know the `debugger.attach` command and is sent a trivial script with the same
-  patience instead, so the fix works before the companion is reloaded.
+- **Debugger attach has its own budget.** The default starts at 60 seconds
+  and extends in 60-second steps up to 240 seconds while a read-only tab probe
+  still answers. The server waits on the original attach and logs progress.
+  MCP clients that supply a progress token also receive progress notifications.
+  Pass `attach_timeout_seconds` (5–600 seconds) on `open`, `attach_tab`, or
+  `reattach` to set a fixed budget for that call. `WSN_ATTACH_TIMEOUT` sets a fixed
+  default. A timed-out attach cleans up the new tab it created and preserves
+  a tab the user lent to the session.
 - **Built-in timeouts wait for a busy machine.** Two measurements decide how long
   a limit the server chose for itself lasts. The bridge times its cheapest
   commands (`debugger.attach`, `tabs.get`, `tabs.list`, `tabs.activate`,
@@ -624,8 +645,8 @@ it on its own:
   `open`, and the wait ends at the caller's `timeout_seconds` however slow each
   poll is.
 - **Timeouts say what happened.** A bridge command that got no answer reports how
-  long it waited and that a busy Chrome is slow rather than broken - with the CPU
-  load when the wait was extended for it. A page that did not finish loading says
+  long it waited and the CPU load when that extended the wait.
+  `browser_status` checks whether the companion still responds. A page that did not finish loading says
   so, names `timeout_seconds`, and says which of two things it saw:
   `document.readyState was still 'interactive'` (or `'loading'`) is a page still
   fetching something, `the page left the question unanswered` is a page starved
@@ -633,8 +654,8 @@ it on its own:
 
 What is left for the caller: retry once (when the message names the CPU load,
 after the other work has finished), raise `timeout_seconds` on `open` for a heavy
-page, and raise `WSN_ATTACH_TIMEOUT` in the server's environment when the attach
-itself runs out. To tell a broken bridge from a slow Chrome, time the bridge
+page, and pass `attach_timeout_seconds` when the attach itself runs out.
+To tell a broken bridge from a slow Chrome, time the bridge
 directly:
 
 ```powershell
@@ -916,9 +937,10 @@ An existing live session keeps its persistence choice. The anonymous `default` s
 Chrome, request `profile_mode: "current"` and reuse existing tabs; if the user wants to watch,
 choose a visible surface explicitly instead of silently using a hidden isolated browser.
 
-After reconnecting, `web_info(topic="browser_status")` and the action index expose a
-`session_directory` with useful names, last titles and redacted URLs, profile mode,
-headless/visible status and an exact `resume_action`. Use that action to continue the same
+After reconnecting, read `web_info(topic="browser_status")` for the full
+`session_directory`. It includes names, last titles and redacted URLs, profile mode,
+visibility and an exact `resume_action`. The eager contract shows the rows that fit in its
+response budget and reports how many it omitted. Use `resume_action` to continue the same
 page without navigation. A named `open` also continues parked owned work in its existing mode.
 Another live server's session is listed but is not available for takeover. Explicit `navigate`
 on a claimed current-Chrome tab keeps that tab and borrowed ownership; `open` retains its
@@ -1051,8 +1073,8 @@ session whose Chrome is gone is dropped and reported as `session_open: false`,
 a page summary off whatever tab had inherited the id and answer `session_open:
 true` — the same identity bug, in the topic an agent uses to check for it.
 
-If the companion isn't ready, read `web_info(topic="browser_status")` and run the
-`setup_current_chrome` action for the exact steps. `profile_mode="auto"` falls
+If the companion isn't ready, read `web_info(topic="browser_status")` and follow
+`current_chrome.next`. `profile_mode="auto"` falls
 back to a separate headless Selenium session, so it does not raise another window.
 
 ### Chrome profile modes
@@ -2011,12 +2033,19 @@ connector. `call` and `run` start a server per invocation (a cold start is about
 sessions end with it). For iterative work keep one server alive:
 
 ```
-python scripts/mcp_cli.py serve --port 47811          # prints READY; stops after 30 idle minutes
+python scripts/mcp_cli.py serve --port 47811 --idle-timeout 0
 python scripts/mcp_cli.py send web_action '{"actions":[{"action":"open","url":"https://example.com","session_id":"s","profile_mode":"isolated"}]}'
 python scripts/mcp_cli.py send web_info '{"topic":"screenshot","params":{"session_id":"s"}}'
 python scripts/mcp_cli.py repl                         # one "tool json" per line
 python scripts/mcp_cli.py stop
 ```
+
+`serve --idle-timeout` uses seconds and defaults to 1800. Use 0 to keep the CLI
+daemon running until it is stopped. Active requests and background macro jobs
+keep it alive. If `send` finds no daemon, it prints the startup command for
+the requested port. Setting `WSN_ATTACH_TIMEOUT` in the shell that runs `send`
+applies that value to its attach actions. An explicit `attach_timeout_seconds`
+takes precedence.
 
 Macros have their own command, so nobody escapes JSON in a shell: `--var name=value` takes
 JSON when it parses (numbers, lists, null) and the text otherwise, `@file` reads a value
@@ -2074,7 +2103,7 @@ A few more are read by the server itself, not by the daemon:
 
 | Variable | Effect |
 | --- | --- |
-| `WSN_ATTACH_TIMEOUT` | Seconds a `current`-mode session waits for Chrome to attach its debugger to the session's tab, default `60`, clamped to `5`-`600`. Raise it on a machine whose CPU is busy with other work; see [A busy machine](#a-busy-machine). |
+| `WSN_ATTACH_TIMEOUT` | Fixed debugger attach budget in seconds, clamped to 5–600. An explicit `attach_timeout_seconds` takes precedence. Unset, the default adapts from 60 up to 240 seconds. |
 | `WSN_TAB_CREATE_TIMEOUT` | Seconds a `current`-mode session waits for the companion to create its tab, default `60`. |
 | `WSN_FORBID_CURRENT_PROFILE` | `1`, `true`, `yes` or `on`: no session may drive the user's own Chrome. `profile_mode="current"` is downgraded to `temporary` (the answer's `profile_mode` says so) and `auto` resolves to `temporary`. For benchmarks and batch jobs. |
 | `WEB_SEARCH_NEO_JOBS_DIR` | Where macro jobs write their state, default `~/.web-search-neo/macro-jobs`. Servers that should see and stop each other's jobs need the same folder. |
@@ -2140,7 +2169,7 @@ It reports the eager tool-schema size and the median and p95 latency of both MCP
 - That secret is a file readable by the user account that owns it, so it does not defend against a malicious process already running as you: such a process can read the token and impersonate either side. It removes the race in which any local program that binds `127.0.0.1:8765` before the server inherits DevTools access to every signed-in tab. Chrome Native Messaging, which needs no listening port at all, is the actual fix and is tracked in [TODO.md](TODO.md).
 - The port is now held by a [daemon](#the-bridge-daemon) that outlives each agent call, so it is reachable for as long as Chrome keeps the companion attached rather than only while an agent runs. The authentication is unchanged and same-user processes were never excluded by it, but the window in which one could use the token is wider. Stop the daemon with `python main.py --bridge --stop`, or let its idle exit close the port fifteen minutes after the last companion and client are gone.
 - Authentication is not authorization. An authenticated peer may call `cdp.send` on any tab it holds, limited only to the companion's DevTools method allowlist; the daemon refuses commands for a tab another connected client has claimed.
-- `setup_current_chrome` opens no page, navigates nothing, and reads no browsing data. It publishes the shared secret and returns the steps. The single exception, since 1.3.1, is that it may tell an already-installed companion older than the bundled build to reload itself; *installing* the companion stays a deliberate user action in Chrome's own UI.
+- `setup_current_chrome` publishes the shared secret, checks whether the companion responds, and returns the steps. It opens no page. It can reload an older worker that is already installed. Installing the companion is a deliberate user action in Chrome's own UI.
 - Plain `http://` to public hosts is refused unless `WEB_SEARCH_NEO_ALLOW_PLAIN_HTTP=1` is set; loopback and private-network addresses are reachable when addressed directly, but a public host redirecting to one is refused, and link-local/cloud-metadata addresses are always blocked. Cross-origin redirects drop credential headers, and `save_to` writes only under `WEB_SEARCH_NEO_DOWNLOAD_DIR` (default `./downloads`), never over an existing file without `overwrite=true`.
 - File upload tools can upload local paths supplied to the tool. Review agent actions and scope filesystem access appropriately.
 - Browser automation may be restricted by a site's terms of service. Use it only where you are authorized.

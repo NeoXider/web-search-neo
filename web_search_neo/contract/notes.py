@@ -18,7 +18,7 @@ _INFO_TOPICS = {
     "screenshot": "PNG viewport, full-page, or exact page-region image.",
     "game_probe": "Canvas/WebGL surfaces, FPS, frame_health (throttling), focus, console, held input.",
     "screen_state": "What's on screen now: title, focused control, open modals with text and buttons.",
-    "browser_status": "Chrome availability and every session: owner, tab, last page, idle, busy, cap.",
+    "browser_status": "Chrome health and session inventory. Alias status.",
     "browser_tabs": "Tabs open in the user's Chrome, with ids and groups.",
     "search_status": "Search providers, live availability, latency, cooldowns.",
     "nodes": "This PC's IP/location and other computers (node=<name>).",
@@ -293,6 +293,8 @@ _ACTION_NOTES = {
         "why_strict": "It sends nothing, but the canvas rects it reports are aimed at with this same string, so it is as strict as the input actions.",
     },
     "open": {
+        "auto_launch": "With profile_mode=current, auto_launch=true starts Chrome if closed and waits up to 30 seconds for the companion. window_mode=normal by default, or minimized on Windows.",
+        "attach_timeout_seconds": "Debugger attach budget for this call, 5–600 seconds. Without an override or WSN_ATTACH_TIMEOUT, starts at 60 seconds and can grow to 240 while Chrome responds.",
         "profile_mode": {
             "current": "the user's signed-in Chrome through the companion extension (explicit only since 1.20)",
             "auto": "current, falling back to a headless temporary profile",
@@ -442,6 +444,10 @@ _ACTION_NOTES = {
     "step": {
         "frames": "1-120. step has no frame_selector - it reuses the one render stored - and fails unless render mode=step is active.",
         "speed": _STEP_SPEED,
+    },
+    "launch_chrome": {
+        "window_mode": "normal, minimized (Windows), or hidden (Chrome background startup). Hidden startup may connect without a normal window; open a normal window to drive tabs.",
+        "wait_seconds": "Companion connection budget, 1–180 seconds (default 30). Reuses a running Chrome without opening another window.",
     },
     "setup_current_chrome": {
         "opens_no_page": (

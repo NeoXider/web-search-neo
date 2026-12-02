@@ -30,7 +30,8 @@ from selenium.common.exceptions import NoSuchElementException, TimeoutException,
 from web_search_neo import bridge_auth
 from web_search_neo import bridge_daemon
 from web_search_neo import bridge_handshake
-from web_search_neo.bridge_attach import attach_debugger
+from web_search_neo.bridge_attach import AttachWait, attach_debugger
+from web_search_neo.chrome_availability import chrome_running, unavailable
 from web_search_neo.bridge_patience import Patience, patient
 from web_search_neo.cdp import element_handles
 from web_search_neo.bridge_daemon import (
@@ -1014,16 +1015,9 @@ class ChromeBridge:
         back refused; ``TimeoutError`` when it was sent and nothing came back.
         """
         if not self.wait_connected(min(max(timeout, 0.0), 3.0)):
-            detail = f" ({self._startup_error})" if self._startup_error else ""
-            # Telling a caller to click through chrome://extensions is useless to
-            # an agent: name the two calls it can actually make instead.
-            raise ChromeBridgeUnavailable(
-                "Chrome companion extension is not connected, so profile_mode "
-                f"'current' cannot be used{detail}. Either retry with "
-                '{"action": "open", "url": "...", "profile_mode": "temporary"}, '
-                'which needs no extension, or send {"action": '
-                '"setup_current_chrome"}, which returns the steps to install it.'
-            )
+            message = unavailable(self.port, chrome_running())["message"]
+            detail = f" Bridge on port {self.port}: {self._startup_error}" if self._startup_error else ""
+            raise ChromeBridgeUnavailable(message + detail)
         request_id, started = uuid.uuid4().hex, self.patience.clock()
         with self._state_lock:
             connection = self._daemon
@@ -1032,7 +1026,7 @@ class ChromeBridge:
         if connection is None:
             with self._state_lock:
                 self._pending.pop(request_id, None)
-            raise ChromeBridgeUnavailable("Chrome companion extension disconnected")
+            raise ChromeBridgeUnavailable(unavailable(self.port, chrome_running())["message"])
         try:
             payload = json.dumps(
                 {"type": "command", "id": request_id, "method": method, "params": params or {}},
@@ -1047,7 +1041,12 @@ class ChromeBridge:
                 raise ChromeBridgeUnavailable(
                     f"The bridge daemon link dropped while sending '{method}': {exc}"
                 ) from exc
-            self.patience.wait(pending.event, method, timeout, started)  # raises TimeoutError
+            if isinstance(timeout, AttachWait):
+                tab_id = int((params or {})["tabId"])
+                timeout.wait(pending.event, tab_id, lambda limit: self.request("tabs.get", {"tabId": tab_id}, limit))
+                self.patience.note("debugger.attach", self.patience.clock() - started)
+            else:
+                self.patience.wait(pending.event, method, timeout, started)
             if pending.error:
                 if pending.transport_failure:
                     raise ChromeBridgeUnavailable(pending.error)

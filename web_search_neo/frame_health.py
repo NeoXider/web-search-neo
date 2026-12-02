@@ -23,6 +23,32 @@ STATE_SCRIPT = (
     " was_discarded: !!document.wasDiscarded};"
 )
 
+GAME_SAMPLE_SCRIPT = r"""
+const duration = arguments[0]*1000, done = arguments[arguments.length-1];
+const requested = performance.now();
+let first = null, last = null, frames = 0, finished = false;
+function finish(suspended) {
+  if (finished) return;
+  finished = true;
+  clearTimeout(fallback);
+  const intervals = Math.max(0, frames - 1);
+  const elapsed = Math.max(1, suspended ? performance.now() - requested : last - first);
+  const fps = (suspended ? frames : intervals) * 1000 / elapsed;
+  done({frames, elapsed_ms: Math.round(elapsed), fps: Math.round(fps * 10) / 10,
+        available: frames > 0, animation_suspended: suspended});
+}
+function tick(now) {
+  if (finished) return;
+  if (first === null) first = now;
+  last = now;
+  frames++;
+  if (now - first >= duration) finish(false);
+  else requestAnimationFrame(tick);
+}
+const fallback = setTimeout(() => finish(true), duration + 2000);
+requestAnimationFrame(tick);
+"""
+
 SAMPLE_SCRIPT = r"""
 const duration = arguments[0], done = arguments[arguments.length - 1];
 const start = performance.now();

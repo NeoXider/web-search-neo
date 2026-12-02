@@ -2,7 +2,7 @@
 
 This guide installs the MCP server from source and connects it to LM Studio or another stdio-compatible MCP client.
 
-It describes version 1.31.1. The Python package, the server, and the bundled Chrome
+It describes version 1.32.0. The Python package, the server, and the bundled Chrome
 companion carry that same version, and the bridge only accepts a companion that speaks the
 current handshake (bridge protocol 2, since 1.15.0) — see [Updating](#updating) if an older one is already
 installed.
@@ -242,7 +242,7 @@ Earlier revisions tried to perform those clicks for you through Windows UI Autom
 code is gone. It depended on the interface language, on which window happened to have focus,
 and on a folder picker that the automation backend does not even enumerate.
 
-The bundled companion is version 1.31.1 and declares six permissions: `alarms`, `debugger`,
+The bundled companion is version 1.32.0 and declares six permissions: `alarms`, `debugger`,
 `notifications`, `storage`, `tabs`, and `tabGroups`. There are no content scripts and no `host_permissions`;
 page access comes from `debugger`, which attaches the Chrome DevTools Protocol to the tabs
 the agent drives. `alarms` exists because Chrome suspends an idle MV3 service worker after
@@ -283,6 +283,30 @@ the contract's capabilities rather than the whole protocol.
 Enable the companion in one Chrome profile at a time. The bridge keeps one companion
 connection, and the newest authenticated one replaces the previous one, so a second profile
 running the companion takes the agent's tabs over from the first.
+
+### Diagnose or launch current Chrome
+
+`web_info(topic="browser_status")` reports `current_chrome.health`. A closed
+browser points to `launch_chrome`. A running browser with a disconnected
+companion points to `setup_current_chrome` and lists the configured bridge port
+(default 8765). A connected worker that fails the health probe shows
+`companion_unresponsive` and provides reload guidance.
+
+```json
+{"actions":[{"action":"launch_chrome","window_mode":"normal","wait_seconds":30}]}
+```
+
+Chrome uses its normal startup profile. An existing process is reused without
+opening another window. Windows supports `window_mode:"minimized"`. The
+standalone action also accepts `window_mode:"hidden"` to request
+`--no-startup-window`. The companion may fail to stay running, and a connected
+companion with `normal_windows:0` still needs a normal window to drive tabs.
+For startup and navigation in one call, use `profile_mode:"current", auto_launch:true`
+on `open` with normal or Windows minimized startup.
+
+For the separate CLI daemon, run
+`python scripts/mcp_cli.py serve --port 47811 --idle-timeout 0` to disable idle
+shutdown. Omit the flag for the 1800-second default.
 
 ### The bridge daemon
 
@@ -644,7 +668,7 @@ Set these for the MCP server process before it starts.
 | `WEB_SEARCH_NEO_BRIDGE_AUTOSPAWN` | `0`, `false`, or `no` stops a server from starting a daemon; it then works only if one is already running. |
 | `WEB_SEARCH_NEO_BRIDGE_CONNECT_TIMEOUT` | How long a server keeps trying to reach a daemon, including one it just started, default `12` seconds. |
 | `WEB_SEARCH_NEO_BRIDGE_START_TIMEOUT` | How long startup waits for that first attempt before it continues in the background, default `2` seconds. |
-| `WSN_ATTACH_TIMEOUT` | Seconds a `current`-mode session waits for Chrome to attach its debugger to the session's tab, default `60`, clamped to `5`-`600`. Raise it when a busy machine makes the attach itself run out; see [Troubleshooting](#open-fails-with-cdpsend-timed-out-on-a-busy-machine). |
+| `WSN_ATTACH_TIMEOUT` | Fixed debugger attach budget in seconds, clamped to 5–600. Read by the MCP server and by `mcp_cli.py send`. Overridden by `attach_timeout_seconds`. Unset, the default adapts from 60 up to 240 seconds. |
 | `WSN_TAB_CREATE_TIMEOUT` | Seconds a `current`-mode session waits for the companion to create its tab, default `60`. |
 | `WSN_FORBID_CURRENT_PROFILE` | `1`, `true`, `yes` or `on`: no session may drive your own Chrome. `profile_mode="current"` is downgraded to `temporary` (the answer's `profile_mode` says so) and `auto` resolves to `temporary`. Meant for benchmarks and batch jobs. |
 | `WEB_SEARCH_NEO_LOGON_START` | `0` makes the popup's **Start with Windows** off by default; a choice made in the popup still wins. |
@@ -763,7 +787,7 @@ or when `setup_current_chrome` answered `self_update: "unsupported"` or `"timeou
    very directory **Load unpacked** points at, then reload the extension. Restarting the
    daemon does not help and never did after the daemon learned to re-read the token file:
    it already fetches the current secret from disk before calling anything a mismatch.
-3. Check the card's version. It must read 1.31.1 once the reload has taken. A build older
+3. Check the card's version. It must read 1.32.0 once the reload has taken. A build older
    than 1.15.0 speaks bridge protocol 1 and is refused with `Expected Web Search Neo bridge
    protocol 2; update and reload the companion`; a newer one that is merely behind still
    connects, but Chrome only picks up the new manifest on reload.
@@ -787,11 +811,10 @@ ten times what an idle machine needs.
 
 What the server does about it on its own since 1.30:
 
-- It attaches the debugger as a step of its own, as soon as the session's tab exists, and
-  waits for that one step up to `WSN_ATTACH_TIMEOUT` seconds (default 60, clamped to
-  5-600). If the attach never answers, the tab it opened for the session is closed and the
-  error reads `Chrome did not attach its debugger to tab N within 60 s` and names the
-  setting.
+- It attaches the debugger as a step of its own. The default starts at 60 seconds
+  and grows up to 240 seconds while a read-only probe answers. Progress appears
+  in the server log and in MCP clients that supply a progress token. If attach
+  times out, the server cleans up the tab it opened for the session.
 - It lets its built-in timeouts wait for a busy machine. The bridge times its cheapest
   commands, and while the slowest of the last three minutes is 3 s or more, every built-in
   limit starts at four times that, up to 120 s. When a built-in limit still runs out, the
@@ -832,8 +855,11 @@ What is left for you:
   still fetching something and more time is the whole answer; `the page left the question
   unanswered` means the page itself got no CPU, so retry when the machine is less busy.
 - A script of your own that needs longer: pass `timeout_seconds` to `run_script`.
-- `Chrome did not attach its debugger ... within 60 s`: raise `WSN_ATTACH_TIMEOUT` in the
-  MCP server's environment and restart the server.
+- For `Chrome did not attach its debugger` on a busy machine, pass
+  `"attach_timeout_seconds":240` on `open`, `attach_tab`, or `reattach`. With
+  the CLI, set `WSN_ATTACH_TIMEOUT=240` in the `send` process environment for
+  the same per-call effect. If the companion fails the probe, read
+  `browser_status` for recovery guidance.
 
 ### Starting fresh after a reboot
 

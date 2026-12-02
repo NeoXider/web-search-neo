@@ -2649,8 +2649,9 @@ def test_two_mcp_servers_hold_commands_in_flight_at_the_same_time() -> None:
             companion.close()
 
 
-def test_the_daemon_never_mistakes_a_local_client_for_the_browser() -> None:
+def test_the_daemon_never_mistakes_a_local_client_for_the_browser(monkeypatch) -> None:
     """An MCP server holding the token must not make the companion look present."""
+    monkeypatch.setattr(chrome_bridge, "chrome_running", lambda: True)
     with _running_daemon() as daemon:
         with _attached_client(daemon) as client:
             assert client.wait_connected(0.5) is False

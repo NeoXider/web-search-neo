@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from web_search_neo import bridge_auth
+from web_search_neo import chrome_availability
 from web_search_neo import chrome_bootstrap
 
 
@@ -14,6 +15,7 @@ def isolated_token(tmp_path, monkeypatch):
     """Keep the suite away from the real machine secret and the checked-out copy."""
     monkeypatch.setattr(bridge_auth, "token_path", lambda: tmp_path / "bridge-token")
     monkeypatch.setattr(bridge_auth, "EXTENSION_TOKEN_FILE", tmp_path / "bridge-token.js")
+    monkeypatch.setattr(chrome_availability, "chrome_running", lambda: True)
     return tmp_path
 
 
@@ -31,6 +33,10 @@ class _DisconnectedBridge:
 
 class _ConnectedBridge(_DisconnectedBridge):
     version = None
+
+    def request(self, method, params=None, timeout=20.0):
+        assert method == "runtime.health"
+        return {"normal_windows": 1}
 
     def status(self, wait_seconds):
         self.waited = wait_seconds
@@ -56,6 +62,8 @@ class _SelfUpdatingBridge(_OutdatedBridge):
         self.reloads = 0
 
     def request(self, method, params=None, timeout=20.0):
+        if method == "runtime.health":
+            return super().request(method, params, timeout)
         assert method == "runtime.reload"
         self.reloads += 1
         replaced, self.version = self.version, None  # None == the bundled build
@@ -66,6 +74,8 @@ class _StubbornBridge(_OutdatedBridge):
     """A build that predates runtime.reload, so a person still has to click."""
 
     def request(self, method, params=None, timeout=20.0):
+        if method == "runtime.health":
+            return super().request(method, params, timeout)
         raise RuntimeError(f"Unknown bridge method: {method}")
 
 
@@ -247,6 +257,8 @@ class _StaleCodeBridge(_ConnectedBridge):
         return state
 
     def request(self, method, params=None, timeout=20.0):
+        if method == "runtime.health":
+            return super().request(method, params, timeout)
         assert method == "runtime.reload"
         self.reloads += 1
         self.code_hash = chrome_bootstrap.expected_code_hash()
@@ -257,6 +269,8 @@ class _StubbornStaleCodeBridge(_StaleCodeBridge):
     """A build that predates runtime.reload, so a person still has to click."""
 
     def request(self, method, params=None, timeout=20.0):
+        if method == "runtime.health":
+            return _ConnectedBridge.request(self, method, params, timeout)
         raise RuntimeError(f"Unknown bridge method: {method}")
 
 

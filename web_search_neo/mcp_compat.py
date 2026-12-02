@@ -9,13 +9,25 @@ scattered ``AttributeError``.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import CallToolResult, TextContent
 
 from web_search_neo.contract.action_schema import action_envelope
+from web_search_neo.bridge_attach import attach_progress
+from web_search_neo.msp_date_time import stamp_now
+
+
+def info_result(value: Any, *, stamp: bool = True) -> Any:
+    """Return screenshot content blocks directly and stamp ordinary JSON results."""
+    if isinstance(value, list) and len(value) == 2 and isinstance(value[0], Image) and isinstance(value[1], str):
+        image, text = value
+        return CallToolResult(content=[image.to_image_content(), TextContent(type="text", text=text)])
+    return stamp_now(value) if stamp else value
 
 
 def _mcp_version() -> str:
@@ -96,8 +108,30 @@ class ReportingFastMCP(FastMCP):
 
     soft_failure_tools: frozenset[str] = frozenset({"web_action"})
 
+    def _progress_reporter(self):
+        context = self.get_context()
+        try:
+            meta = context.request_context.meta
+        except ValueError:
+            return None
+        if meta is None or meta.progressToken is None:
+            return None
+        loop, started = asyncio.get_running_loop(), time.monotonic()
+
+        def report(message: str) -> None:
+            if not loop.is_closed():
+                asyncio.run_coroutine_threadsafe(
+                    context.report_progress(time.monotonic() - started, message=message), loop
+                )
+
+        return report
+
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
-        result = await super().call_tool(name, arguments)
+        token = attach_progress.set(self._progress_reporter())
+        try:
+            result = await super().call_tool(name, arguments)
+        finally:
+            attach_progress.reset(token)
         if name not in self.soft_failure_tools:
             return result
         payload = _payload_of(result)

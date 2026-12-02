@@ -48,7 +48,11 @@ from web_search_neo.chrome_bridge import (
     list_current_chrome_tabs,
 )
 from web_search_neo import companion_refresh as _companion_refresh
+from web_search_neo.chrome_availability import WindowMode, companion_health, ensure_browser
+from web_search_neo.chrome_availability import FORBID_CURRENT_ENV as _FORBID_CURRENT_ENV
+from web_search_neo.chrome_availability import current_profile_forbidden as _current_profile_forbidden
 from web_search_neo.chrome_bootstrap import (
+    DEBUG_BANNER as _DEBUG_BANNER,
     EXTENSION_DIR,
     expected_code_hash,
     expected_extension_version,
@@ -328,21 +332,6 @@ def _profile_configuration(
         address = _validate_debugger_address(debugger_address)
         return mode, None, address, f"attach:{address}"
     return mode, None, None, None
-
-
-# Set this and no session can drive the user's everyday Chrome, whatever it
-# asks for. A new session defaults to "isolated" since 1.20, but an agent can
-# still ask for "current" explicitly, and a benchmark or a batch job that does
-# would fill the user's browser with tabs and tab groups. Asking the agent
-# nicely does not hold - a weaker model ignores it - so the rule belongs on
-# this side of the boundary.
-_FORBID_CURRENT_ENV = "WSN_FORBID_CURRENT_PROFILE"
-
-
-def _current_profile_forbidden() -> bool:
-    return str(os.environ.get(_FORBID_CURRENT_ENV, "")).strip().lower() in {
-        "1", "true", "yes", "on",
-    }
 
 
 def _resolve_profile_mode(profile_mode: str, headless: bool | None) -> str:
@@ -1961,6 +1950,8 @@ def open_page(
     persist: bool = False,
     owned_profile: dict[str, Any] | None = None,
     keep_beforeunload: bool | None = None,
+    auto_launch: bool = False,
+    window_mode: WindowMode = "normal",
 ) -> dict[str, Any]:
     """Open a URL in a reusable rendered browser session.
 
@@ -1989,6 +1980,16 @@ def open_page(
     session_id = _validate_session_id(session_id)
     keep_prompts = _quiet_unload.parse_keep_beforeunload(keep_beforeunload)
     width, height = _bounded_size(width, height)
+    launch = None
+    if auto_launch:
+        if profile_mode != "current" or window_mode == "hidden":
+            raise ValueError("auto_launch needs profile_mode=current and a normal or minimized window")
+        _resolve_profile_mode(profile_mode, headless)
+        if persist and (session_id == "default" or current_tab_id is not None):
+            raise ValueError("persist=true needs a named current session and no current_tab_id")
+        launch = ensure_browser(get_chrome_bridge(), window_mode, 30)
+        if not launch["success"] or launch.get("normal_windows") == 0:
+            raise ChromeBridgeError(launch["message"])
     refresh = None
     if profile_mode in {"auto", "current"} and current_tab_id is None:
         try:  # an outdated companion lacks the newest commands; refresh it while nobody drives
@@ -1996,6 +1997,8 @@ def open_page(
         except Exception as exc:
             logger.debug("Companion refresh before open failed: %s", exc)
     parked_note: dict[str, Any] = {"companion_refresh": refresh} if refresh else {}
+    if launch:
+        parked_note["chrome_launch"] = launch
     if persist:
         if session_id == "default":
             raise ValueError("persist=true needs an explicit session_id, not 'default'")
@@ -2129,47 +2132,6 @@ def open_page(
         raise
 
 
-# Why the user sees "Web Search Neo Companion started debugging this browser"
-# on driven tabs, and the only way to silence it. The banner is Chrome's own
-# mandatory security UI for chrome.debugger: no extension, flag, or dismissal
-# removes it while a debugger is attached, and pressing its Cancel detaches the
-# debugger - the tab stops answering the agent until the next action attaches
-# again, which brings the banner back. That close-reopen loop is the platform
-# working as designed, not a companion defect. The single supported silence is
-# launching Chrome itself with --silent-debugger-extension-api, which only the
-# person at the keyboard can do (no program may add a flag to a running
-# Chrome). Relay this verbatim instead of retrying, re-attaching, or detaching:
-# none of those remove the banner while the tab is being driven.
-_DEBUG_BANNER = {
-    "what": (
-        "Chrome shows 'Web Search Neo Companion started debugging this browser' "
-        "on every tab an agent is driving. It is Chrome's mandatory banner for "
-        "chrome.debugger and cannot be dismissed while the tab is driven: its "
-        "Cancel detaches the debugger, the tab stops answering, and the next "
-        "agent action re-attaches and the banner returns."
-    ),
-    "silence": (
-        "Quit Chrome completely and launch it once with the "
-        "--silent-debugger-extension-api flag; the banner then never appears "
-        "for extension-driven tabs."
-    ),
-    "steps": [
-        "Windows: quit every Chrome window, then run: "
-        'chrome.exe --silent-debugger-extension-api (or add the flag after the '
-        'target in the shortcut properties, e.g. "C:\\Program Files\\Google\\'
-        'Chrome\\Application\\chrome.exe" --silent-debugger-extension-api).',
-        "macOS: quit Chrome, then run: "
-        "open -a 'Google Chrome' --args --silent-debugger-extension-api.",
-        "Linux: quit Chrome, then run: "
-        "google-chrome --silent-debugger-extension-api.",
-    ],
-    "alternative": (
-        "Drive Selenium modes instead (profile_mode temporary/persistent/isolated): "
-        "a browser the server starts itself shows no banner at all."
-    ),
-}
-
-
 def _companion_status() -> dict[str, Any]:
     """Report the companion in terms a caller can act on.
 
@@ -2177,7 +2139,9 @@ def _companion_status() -> dict[str, Any]:
     expected and running extension versions, its folder, and the exact next call
     are reported alongside it.
     """
-    status = dict(get_chrome_bridge().status(0.0))
+    bridge = get_chrome_bridge()
+    status = dict(bridge.status(0.0))
+    health = status["health"] = companion_health(bridge, status)
     expected = expected_extension_version()
     browser = status.get("browser") or {}
     running = str(browser.get("extension_version") or "")
@@ -2207,13 +2171,8 @@ def _companion_status() -> dict[str, Any]:
         # while connected, so this travels exactly when it can be true.
         **({"debug_banner": _DEBUG_BANNER} if status.get("connected") else {}),
     )
-    if not status["connected"]:
-        status["next"] = (
-            'Not connected. Send {"action": "setup_current_chrome"} for the exact '
-            "steps the user has to perform; nothing can install the extension for "
-            "them. Selenium modes (profile_mode temporary/persistent) need no "
-            "extension."
-        )
+    if health["state"] != "ready":
+        status["next"] = health["message"]
     elif status["outdated"]:
         if stale_code and not (running and expected and running != expected):
             status["next"] = (
@@ -6971,15 +6930,7 @@ def game_probe(
             else:
                 try:
                     animation = driver.execute_async_script(
-                        "const duration=arguments[0]*1000, done=arguments[arguments.length-1];"
-                        "let frames=0, start=performance.now(), finished=false;"
-                        "function finish(now,suspended){if(finished)return;finished=true;clearTimeout(fallback);"
-                        "const elapsed=Math.max(1,now-start);done({frames,elapsed_ms:Math.round(elapsed),"
-                        "fps:Math.round(frames*10000/elapsed)/10,available:frames>0,animation_suspended:suspended});}"
-                        "function tick(now){frames++;if(now-start>=duration)finish(now,false);"
-                        "else requestAnimationFrame(tick);}"
-                        "const fallback=setTimeout(()=>finish(performance.now(),true),duration+2000);"
-                        "requestAnimationFrame(tick);",
+                        _frame_health.GAME_SAMPLE_SCRIPT,
                         duration,
                     )
                 except TimeoutException:
@@ -7914,7 +7865,7 @@ def _describe_status(session_id: str = "default") -> dict[str, Any]:
             active_ids = sorted(_sessions)
         bridge_status = _companion_status()
         return {
-            "available": bool(bridge_status["connected"] or _browser_available),
+            "available": bool(bridge_status["health"]["state"] == "ready" or _browser_available),
             "availability_error": None,
             "session_open": False,
             "session_id": session_id,
@@ -7933,7 +7884,7 @@ def _describe_status(session_id: str = "default") -> dict[str, Any]:
         }
     if session is None:
         bridge_status = _companion_status()
-        available = bool(bridge_status["connected"] or _browser_available)
+        available = bool(bridge_status["health"]["state"] == "ready" or _browser_available)
         return {
             "available": available,
             "availability_error": _browser_error,
@@ -7964,10 +7915,10 @@ def _describe_status(session_id: str = "default") -> dict[str, Any]:
         in_use = sorted(name for name, item in _sessions.items() if item.lock.busy)
     with session.lock:
         bridge_status = _companion_status()
-        if session.profile_mode == "current" and not bridge_status["connected"]:
+        if session.profile_mode == "current" and bridge_status["health"]["state"] != "ready":
             return {
                 "available": False,
-                "availability_error": "Chrome companion extension disconnected",
+                "availability_error": bridge_status["health"]["message"],
                 "session_open": True,
                 "session_id": session_id,
                 "active_sessions": active_ids,

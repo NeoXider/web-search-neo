@@ -537,7 +537,7 @@ const commands = {
       .filter(tab => /^https?:|^file:|^about:blank/.test(tab.url || tab.pendingUrl || ""))
       .map(tab => serializeTab(tab, groups));
   },
-
+  async "runtime.health"() { return {normal_windows: (await chrome.windows.getAll({windowTypes: ["normal"]})).length}; },
   async "tabs.get"({tabId}) {
     return serializeTab(await chrome.tabs.get(Number(tabId)), await groupMap());
   },

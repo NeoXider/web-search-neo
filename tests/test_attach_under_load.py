@@ -10,12 +10,15 @@ reading cannot stall the others.
 
 from __future__ import annotations
 
+import json
+import subprocess
 import threading
 import time
 
 import pytest
 
 from test_chrome_bridge import (
+    NODE,
     _TAB_WORLD,
     _VERIFIED_SOCKET,
     _WORKER_READY,
@@ -23,7 +26,7 @@ from test_chrome_bridge import (
     answer_error,
     requires_node,
 )
-from web_search_neo import bridge_attach, bridge_patience
+from web_search_neo import bridge_attach, bridge_patience, frame_health
 from web_search_neo.bridge_daemon import _Client
 from web_search_neo.bridge_outbox import Outbox
 
@@ -43,6 +46,43 @@ chrome.debugger.sendCommand = async (target, method) => {
 };
 const count = name => seen.methods.filter(method => method === name).length;
 """
+
+
+@requires_node
+@pytest.mark.parametrize(("gap_ms", "fps", "suspended"), [
+    (16, 62.5, False), (1000, 1.0, False), (3000, 0.4, True),
+])
+def test_frame_sample_distinguishes_delayed_first_frame_from_slow_rendering(gap_ms, fps, suspended):
+    harness = """
+    let now = 0, tick, fallback, alarm, result;
+    globalThis.performance = {now: () => now};
+    globalThis.requestAnimationFrame = fn => { tick = fn; };
+    globalThis.setTimeout = (fn, delay) => { fallback = fn; alarm = delay; };
+    globalThis.clearTimeout = () => {};
+    new Function(%s)(0.3, value => { result = value; });
+    for (now = 400; !result && now < alarm; now += %d) tick(now);
+    if (!result) { now = alarm; fallback(); }
+    console.log(JSON.stringify(result));
+    """ % (json.dumps(frame_health.GAME_SAMPLE_SCRIPT), gap_ms)
+    sample = json.loads(subprocess.check_output([NODE, "-e", harness], text=True, timeout=10))
+    assert sample["fps"] == fps
+    assert sample["animation_suspended"] is suspended
+
+
+@requires_node
+def test_companion_health_reports_only_normal_window_count() -> None:
+    outcome = _node_worker_eval(
+        _WORKER_READY + _VERIFIED_SOCKET + """
+        chrome.windows.getAll = async ({windowTypes}) => {
+          if (windowTypes.join(",") !== "normal") throw new Error("expected normal windows");
+          return [{id: 4, title: "user's tab"}];
+        };
+        const socket = await openSocket();
+        return await ask(socket, "runtime.health");
+        """
+    )
+    assert answer_error(outcome) is None
+    assert outcome["result"] == {"normal_windows": 1}
 
 
 @requires_node
@@ -385,7 +425,7 @@ def test_an_extended_wait_that_still_gets_no_answer_says_so() -> None:
         patience.wait(threading.Event(), "cdp.send", bridge_patience.BuiltIn(0.1))
     took = time.monotonic() - started
     assert 0.38 <= took < 1.5  # four limits, not one and not forever
-    assert "CPU was at 97%" in str(raised.value) and "slow rather than broken" in str(raised.value)
+    assert "CPU was at 97%" in str(raised.value) and "browser_status" in str(raised.value)
     message = bridge_patience.timeout_message("cdp.send", 60.0, 0.97)
     assert message.startswith("Chrome bridge command 'cdp.send' timed out after 60 s: the wait was extended")
 

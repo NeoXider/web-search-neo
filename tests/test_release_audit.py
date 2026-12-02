@@ -23,7 +23,8 @@ def test_status_distinguishes_live_and_shipped_capabilities(monkeypatch, invento
     if inventory is not None:
         browser['allowed_cdp_methods'] = inventory
     monkeypatch.setattr(b, 'get_chrome_bridge', lambda: SimpleNamespace(
-        status=lambda *_: {'connected': True, 'browser': browser}))
+        status=lambda *_: {'connected': True, 'browser': browser},
+        request=lambda method, timeout: {'normal_windows': 1}))
     status = b._companion_status()
     assert status['cdp_capabilities_verified'] is (inventory is not None)
     if inventory is None:

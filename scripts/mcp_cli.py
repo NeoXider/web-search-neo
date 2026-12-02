@@ -13,7 +13,7 @@ Usage:
 
 Persistent mode - one server process kept alive between calls, so sessions survive
 and a call costs a round trip instead of a ~12 s cold start:
-  python scripts/mcp_cli.py serve [--port 47811] [--out-dir out/] [--idle-minutes 30]
+  python scripts/mcp_cli.py serve [--port 47811] [--out-dir out/] [--idle-timeout 1800]
   python scripts/mcp_cli.py send web_action '{"actions":[...]}' [--port 47811]
   python scripts/mcp_cli.py send web_info @request.json          (@file reads the JSON from a file)
   python scripts/mcp_cli.py repl                                 (one "tool json" per line)
@@ -40,6 +40,7 @@ import argparse
 import base64
 import getpass
 import json
+import math
 import os
 from pathlib import Path
 import secrets
@@ -315,7 +316,7 @@ def _content_parts(result: dict, out_dir: Path, counter: list[int]) -> list[dict
     return parts
 
 
-def serve(port: int, out_dir: Path, idle_minutes: float) -> int:
+def serve(port: int, out_dir: Path, idle_timeout: float) -> int:
     """Keep one server alive and answer one JSON request per TCP connection.
 
     Order matters: the port is bound first (a busy port is an error, and on
@@ -327,11 +328,14 @@ def serve(port: int, out_dir: Path, idle_minutes: float) -> int:
     client: StdioClient | None = None
     lock = threading.Lock()
     counter = [0]
-    last_used = [time.monotonic()]
+    activity_lock = threading.Lock()
+    last_used = time.monotonic()
+    active = 0
     stopping = threading.Event()
 
     class Handler(socketserver.StreamRequestHandler):
         def handle(self) -> None:
+            nonlocal active, last_used
             try:
                 request = json.loads(self.rfile.readline(64 * 1024 * 1024).decode("utf-8"))
             except (ValueError, UnicodeDecodeError):
@@ -341,6 +345,11 @@ def serve(port: int, out_dir: Path, idle_minutes: float) -> int:
                 self.wfile.write(b'{"error": "bad token"}\n')
                 return
             started = time.monotonic()
+            with activity_lock:
+                if stopping.is_set():
+                    self.wfile.write(b'{"error": "daemon is stopping"}\n')
+                    return
+                active += 1
             answer: dict[str, Any]
             try:
                 if request.get("op") == "stop":
@@ -354,9 +363,13 @@ def serve(port: int, out_dir: Path, idle_minutes: float) -> int:
                               "content": _content_parts(result, out_dir, counter)}
             except Exception as exc:
                 answer = {"error": f"{type(exc).__name__}: {exc}"}
-            last_used[0] = time.monotonic()
-            answer["elapsed_ms"] = round((time.monotonic() - started) * 1000)
-            self.wfile.write((json.dumps(answer, ensure_ascii=False) + "\n").encode("utf-8"))
+            try:
+                answer["elapsed_ms"] = round((time.monotonic() - started) * 1000)
+                self.wfile.write((json.dumps(answer, ensure_ascii=False) + "\n").encode("utf-8"))
+            finally:
+                with activity_lock:
+                    active -= 1
+                    last_used = time.monotonic()
 
     class Server(socketserver.ThreadingTCPServer):
         daemon_threads = True
@@ -377,19 +390,25 @@ def serve(port: int, out_dir: Path, idle_minutes: float) -> int:
     try:
         token = _write_token(port)
         client = StdioClient()
+        last_used = time.monotonic()
         threading.Thread(target=server.serve_forever, daemon=True).start()
         serving = True
-        print(f"READY {port} (token in {_token_path(port)})", flush=True)
+        idle_policy = f"{idle_timeout:g}s idle timeout" if idle_timeout else "idle shutdown disabled"
+        print(f"READY {port} (token in {_token_path(port)}, {idle_policy})", flush=True)
         while not stopping.is_set():
-            if idle_minutes > 0 and time.monotonic() - last_used[0] > idle_minutes * 60:
+            with activity_lock:
+                candidate = last_used if idle_timeout and not active and time.monotonic() - last_used >= idle_timeout else None
+            if candidate is not None:
                 # A background macro job lives in the server child: idling out would kill it mid-run.
-                if _jobs_running(client, lock):
-                    last_used[0] = time.monotonic()
-                    print("idle, but background macro jobs are running; staying up", flush=True)
-                    continue
-                print("idle timeout, stopping", flush=True)
-                break
-            stopping.wait(1.0)
+                busy = _jobs_running(client, lock)
+                with activity_lock:
+                    if not active and last_used == candidate:
+                        if busy:
+                            last_used = time.monotonic()
+                        else:
+                            stopping.set()
+                            print(f"Idle for {idle_timeout:g}s, stopping. Use --idle-timeout 0 to stay up.", flush=True)
+            stopping.wait(min(idle_timeout, 1.0) if idle_timeout else 1.0)
     finally:
         if serving:
             server.shutdown()
@@ -405,23 +424,31 @@ def _jobs_running(client: "StdioClient | None", lock: threading.Lock) -> bool:
     """True while the server child still runs a background macro job (op='jobs')."""
     if client is None:
         return False
+    if not lock.acquire(blocking=False):
+        return True
     try:
-        with lock:
-            result = client.call("web_action", {"actions": [{"action": "macro", "op": "jobs"}]})
+        result = client.call("web_action", {"actions": [{"action": "macro", "op": "jobs"}]})
         text = next((part.get("text", "") for part in result.get("content", []) if part.get("type") == "text"), "{}")
         jobs = (json.loads(text).get("results") or [{}])[0].get("data", {}).get("jobs", [])
         return any(job.get("state") in ("starting", "running") for job in jobs)
     except Exception:
         return False
+    finally:
+        lock.release()
 
 
 def send(port: int, request: dict, timeout: float = 600.0) -> dict:
+    missing = f"No daemon on port {port}. Run `python scripts/mcp_cli.py serve --port {port} --idle-timeout 0`."
     try:
         token = _token_path(port).read_text(encoding="utf-8").strip()
     except OSError as exc:
-        raise SystemExit(f"No daemon on port {port}: start one with `mcp_cli.py serve` ({exc})")
+        raise SystemExit(missing) from exc
     payload = json.dumps({**request, "token": token}, ensure_ascii=False) + "\n"
-    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as connection:
+    try:
+        connection = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+    except ConnectionRefusedError as exc:
+        raise SystemExit(missing) from exc
+    with connection:
         connection.sendall(payload.encode("utf-8"))
         buffer = b""
         while not buffer.endswith(b"\n"):
@@ -430,6 +457,27 @@ def send(port: int, request: dict, timeout: float = 600.0) -> dict:
                 break
             buffer += chunk
     return json.loads(buffer.decode("utf-8"))
+
+
+def _send_arguments(tool: str, args: dict) -> dict:
+    """Translate the send process's environment into per-action parameters."""
+    try:
+        seconds = float(os.environ["WSN_ATTACH_TIMEOUT"])
+    except (KeyError, ValueError):
+        return args
+    actions = args.get("actions")
+    if tool != "web_action" or not math.isfinite(seconds) or not isinstance(actions, list):
+        return args
+    seconds = min(max(seconds, 5), 600)
+    supported = {"open", "attach", "attach_tab", "reattach"}
+    updated = []
+    for step in actions:
+        if isinstance(step, dict):
+            keys = ("action",) if "action" in step else ("type", "name", "tool", "command", "op", "operation", "method")
+            if any(str(step.get(key, "")).strip().lower() in supported for key in keys):
+                step = {"attach_timeout_seconds": seconds, **step}
+        updated.append(step)
+    return {**args, "actions": updated}
 
 
 def _arguments(text: str) -> dict:
@@ -513,7 +561,9 @@ def main() -> int:
     daemon = sub.add_parser("serve", help="keep one server alive for send/repl")
     daemon.add_argument("--port", type=int, default=DEFAULT_PORT)
     daemon.add_argument("--out-dir", type=Path, default=ROOT / "downloads" / "cli")
-    daemon.add_argument("--idle-minutes", type=float, default=30.0, help="0 = never")
+    idle = daemon.add_mutually_exclusive_group()
+    idle.add_argument("--idle-timeout", type=float, help="idle limit in seconds (default: 1800, 0 = never)")
+    idle.add_argument("--idle-minutes", type=float, help="legacy idle limit in minutes")
     one = sub.add_parser("send", help="one call to a running daemon")
     one.add_argument("tool", choices=["web_info", "web_action"])
     one.add_argument("args", nargs="?", default="{}", help="JSON arguments, or @file")
@@ -545,9 +595,15 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8")
 
     if ns.command == "serve":
-        return serve(ns.port, ns.out_dir, ns.idle_minutes)
+        seconds = ns.idle_timeout
+        if seconds is None:
+            seconds = 1800 if ns.idle_minutes is None else ns.idle_minutes * 60
+        if not math.isfinite(seconds) or seconds < 0:
+            daemon.error("idle timeout must be a nonnegative finite number")
+        return serve(ns.port, ns.out_dir, seconds)
     if ns.command == "send":
-        return _print_answer(send(ns.port, {"tool": ns.tool, "args": _arguments(ns.args)}, ns.timeout))
+        args = _send_arguments(ns.tool, _arguments(ns.args))
+        return _print_answer(send(ns.port, {"tool": ns.tool, "args": args}, ns.timeout))
     if ns.command == "repl":
         return repl(ns.port)
     if ns.command == "stop":

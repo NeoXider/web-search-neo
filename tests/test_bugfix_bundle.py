@@ -101,6 +101,9 @@ def test_companion_status_publishes_the_shipped_allowlist():
         def status(self, timeout=0.0):
             return {"connected": True, "browser": {"extension_version": "1.10.1"}}
 
+        def request(self, method, timeout):
+            return {"normal_windows": 1}
+
     import web_search_neo.browser_tools as tools
 
     original = tools.get_chrome_bridge

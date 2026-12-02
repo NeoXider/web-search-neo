@@ -22,7 +22,7 @@ const PAUSED_BADGE = {
 // only the person at this computer can answer.
 const ALLOWED_WHILE_PAUSED = new Set([
   "tabs.get", "tabs.list", "tabs.resolve", "frames.resolve", "console.get", "events.get",
-  "network.body", "mock.list", "debugger.detach", "companion.pairRequest",
+  "network.body", "mock.list", "debugger.detach", "companion.pairRequest", "runtime.health",
 ]);
 const storage = () => chrome.storage?.session || chrome.storage?.local;
 

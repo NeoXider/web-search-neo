@@ -50,11 +50,10 @@ def timeout_message(method: str, waited: float, busy: float | None = None) -> st
     if busy is not None:
         return head + (
             f"the wait was extended because this machine's CPU was at {busy:.0%}, and the answer still "
-            "did not come. Chrome is slow rather than broken: retry when the other work has finished."
+            'did not come. Run web_info(topic="browser_status") to check companion responsiveness.'
         )
     return head + (
-        "the companion did not answer. Chrome on a busy machine is slow rather than broken, "
-        "so retry once before giving up."
+        'the companion did not answer while connected. Before you retry, run web_info(topic="browser_status").'
     )
 
 
