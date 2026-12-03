@@ -293,7 +293,7 @@ _ACTION_NOTES = {
         "why_strict": "It sends nothing, but the canvas rects it reports are aimed at with this same string, so it is as strict as the input actions.",
     },
     "open": {
-        "auto_launch": "With profile_mode=current, auto_launch=true starts Chrome if closed and waits up to 30 seconds for the companion. window_mode=normal by default, or minimized on Windows.",
+        "auto_launch": "With profile_mode=current, auto_launch=true starts Chrome if closed and waits up to 30 seconds for the companion. window_mode=hidden by default. Windows also supports minimized.",
         "attach_timeout_seconds": "Debugger attach budget for this call, 5–600 seconds. Without an override or WSN_ATTACH_TIMEOUT, starts at 60 seconds and can grow to 240 while Chrome responds.",
         "profile_mode": {
             "current": "the user's signed-in Chrome through the companion extension (explicit only since 1.20)",
@@ -307,11 +307,11 @@ _ACTION_NOTES = {
         "keep_beforeunload": "Default false: a tab this session drives never raises Chrome's native \"Close site? Changes you made may not be saved\" prompt (a page's beforeunload confirmation, e.g. a Gmail tab after typing), which would otherwise stop the tab answering until a human clicked Leave. Navigation, reload, back/forward and closing the tab all complete. Only beforeunload is silenced; alert/confirm/prompt keep the dialogs action. keep_beforeunload=true keeps the page's own prompts for a task that wants them; omitted on a later open, a session keeps its earlier choice. The answer reports it. Needs companion 1.31.1 or later for the in-browser layer; an older companion still gets the page script.",
         "claimed_tab": "open on a session claimed by attach_tab does not navigate the user's tab: it takes a new one and reports the released id as left_claimed_tab.",
         "persist": "Named isolated/temporary sessions persist by default (omitted/null). Explicit persist=false keeps new work ephemeral; an existing session keeps its choice. The anonymous default and current/attach/persistent modes retain their lifetime unless persistence was explicitly requested. persist=true on a new session still needs an explicit supported mode. Existing parked named owned sessions keep their mode on open; reattach continues without navigating. Ownership, PID/start-stamp and TTL checks still apply; never take a live foreign owner. Windows client jobs may end the process; marked profiles relaunch after verified death. Unknown unpublished launches are retained for inspection, not guessed safe. browser_status/session_directory lists recoverable work, visibility and exact resume_action. Explicit close retires parked work; the default parked TTL is 24h.",
-        "tab_followed": "If Chrome itself replaces the session's tab (chrome.tabs.onReplaced: a prerendered/instant navigation, a restored discarded tab), the companion redirects commands to the new tab and the session moves to it (tab_followed in the next answer), keeping its ownership - it is the same page. If the new tab is driven by another session or agent, the session is dropped instead. Only that record is followed: a tab the lost one opened (a popup, a payment window) or a tab on the same URL never is. Read-only topics and wait/screenshot are repeated once; every other step fails with SessionTabFollowed - read the page before re-issuing it. A tab that is really gone still drops the session with the exact open call to redo.",
+        "tab_followed": "If Chrome reports a replacement (chrome.tabs.onReplaced), the server claims the successor before sending a command there. If another agent owns it, the old session ends. Read-only topics and wait/screenshot may repeat once after a successful claim. Other steps report SessionTabFollowed so the caller can check the page before reissuing them.",
     },
     "show": {
-        "only_foreground": "This is the only action allowed to request browser or OS foreground focus; never call it unless foreground was explicitly requested.",
-        "window_state": "Current Chrome activates its tab/window; Selenium and attach use Page.bringToFront. No minimize, maximize, restore, resize, or other window-state request is sent.",
+        "only_foreground": "Requires foreground=true. Call only when the user asks to see the tab.",
+        "window_state": "Calls Page.bringToFront once for the target tab.",
         "result": "focus_requested=true confirms the explicit request was sent; warning names the user interruption risk.",
     },
     "attach_tab": {
@@ -328,7 +328,7 @@ _ACTION_NOTES = {
     },
     "close_tabs": {
         "ids": "tab_ids are the ids from web_info(topic='browser_tabs'). There is no close-everything switch on purpose: closing a tab cannot be undone, so each one is named.",
-        "refusals": "Pinned tabs and tabs another agent is driving are skipped rather than closed - the first is the set the user keeps on purpose, the second would pull the page out from under a running session. include_pinned / include_claimed override each. Every skip says which rule it hit.",
+        "refusals": "Pinned tabs are skipped unless include_pinned is true. Tabs another agent is driving are always skipped.",
         "outcome": "closed / failed / skipped are decided against a fresh tab list, not against Chrome's acknowledgement: tabs.remove reports failure for a tab the user had already closed by hand. A tab that was already gone lands in skipped with already_gone=true, because that is the outcome the caller wanted.",
         "sessions": "sessions_dropped names sessions that were sitting on a closed tab and have been forgotten, so a later action cannot dispatch at a tab id Chrome has since reused.",
     },

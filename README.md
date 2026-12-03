@@ -357,7 +357,7 @@ companion popup's Reconnect (Restart companion when its service worker has
 stopped) is the one action; Reload on its card at chrome://extensions is the
 fallback.
 
-The bundled companion is version 1.32.0 (`tabs.quietUnload` is described in
+The bundled companion is version 1.33.0 (`tabs.quietUnload` is described in
 "Dialogs, downloads, navigation"): reload it once for that to be live, with Reload
 on its card at `chrome://extensions` or by restarting Chrome. Chrome does not refresh an unpacked
 extension by itself, but from 1.3.1 the server does it instead: the worker
@@ -398,14 +398,12 @@ Pass `auto_launch:true` explicitly on a current Chrome `open`.
 {"actions":[{"action":"open","url":"https://example.com","profile_mode":"current","auto_launch":true,"attach_timeout_seconds":240}]}
 ```
 
-Chrome uses its usual user data and startup profile. `launch_chrome` waits up to
-30 seconds for the companion by default (`wait_seconds` accepts 1–180) and
-reuses an existing process without opening another window. Use
-`window_mode:"minimized"` on Windows with either call. The standalone
-`launch_chrome` also accepts `window_mode:"hidden"` for Chrome's background
-startup. The worker's ability to stay running depends on configuration and
-platform behavior. When the result reports `normal_windows:0`, open a normal
-Chrome window before driving tabs. [Chromium startup behavior](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/chrome/browser/ui/startup/startup_browser_creator.cc)
+Chrome starts with its usual profile in hidden mode by default. `launch_chrome`
+waits up to 30 seconds for the companion (`wait_seconds` accepts 1–180) and
+reuses a running Chrome without opening a window. With `normal_windows:0`, the
+user needs to open a normal window before a current-Chrome session can open a tab.
+Windows also supports `window_mode:"minimized"`. Request `window_mode:"normal"`
+only when the user asks for a visible launch.
 
 ### Dynamic companion widget
 
@@ -626,7 +624,7 @@ it on its own:
   a tab the user lent to the session.
 - **Built-in timeouts wait for a busy machine.** Two measurements decide how long
   a limit the server chose for itself lasts. The bridge times its cheapest
-  commands (`debugger.attach`, `tabs.get`, `tabs.list`, `tabs.activate`,
+  commands (`debugger.attach`, `tabs.get`, `tabs.list`,
   `events.subscribe` - none runs page code or waits for a load) and keeps the
   answers for three minutes: while the slowest of them is 3 s or more, every
   built-in limit of the driver starts at four times that, up to 120 s. And when
@@ -920,9 +918,8 @@ payment, so read the page first. `page_elements` marks a fragile selector (an
 Chrome sometimes replaces the tab under a page itself - a prerendered or
 instant navigation, a restored discarded tab - and hands it a new id
 (`chrome.tabs.onReplaced`). Companion 1.18.4 records exactly those replacements,
-redirects commands addressed to the old id, and says so on the answer; the
-server then moves the session (and its tab claim) to the new tab and keeps its
-ownership, since it is the same page. If another session or agent already drives
+and lets the server look up the successor. The server claims the new tab ID
+before sending a command to it. If another session or agent already drives
 the new tab, the session is dropped instead. Nothing looser is ever followed: a
 tab the lost one opened (a popup, a payment window) or a tab on the same URL is
 not the agent's. Read-only
@@ -1036,7 +1033,7 @@ Tabs the agent never opened are closed with `close_tabs`, naming the ids from
 tab cannot be undone, so each one is named. Two kinds are skipped rather than
 closed — pinned tabs, which are the set a person keeps on purpose, and tabs
 another agent is driving, where closing one would pull the page out from under a
-running session. `include_pinned` and `include_claimed` override each, and every
+running session. `include_pinned` overrides the pinned-tab rule, and every
 skip says which rule it hit. Whether a tab actually went is decided against a
 fresh tab list rather than against Chrome's acknowledgement, because
 `chrome.tabs.remove` reports failure for a tab the user had already closed by
@@ -1101,14 +1098,15 @@ tab claimed with `attach_tab` is always handed back open.
 
 #### Working in the same Chrome as the user
 
-In `current` mode the agent takes no focus. Its tabs open in the background, in
-an existing window — the group's own window when there is one, otherwise any
-window that is neither focused nor minimized. It does not open a window of its
-own, because on Windows a new window raises itself into the taskbar; the one
-exception is a Chrome left running with no window at all, where a tab has nowhere
-else to go. Navigation and keyboard input do not activate a tab or focus its OS
-window either. Only `web_action` with the explicit `show` action requests the
-foreground; it never minimizes, maximizes, restores, or resizes a window.
+In `current` mode agent tabs open inactive in an existing window. The companion
+prefers the agent group's window or another non-minimized window. If Chrome has no normal window,
+the user needs to open a normal window. Navigation, input, attachment and capture
+leave tab selection and OS focus alone. A discarded tab needs manual selection
+by the user before attachment.
+
+For a user-requested handoff, send
+`{"action":"show","session_id":"...","foreground":true}`. The companion uses
+`Page.bringToFront` once. Later actions still use the background path.
 
 Chrome starves a tab nobody is looking at, which would make that useless: a
 hidden tab gets no `requestAnimationFrame` callbacks at all, timers are clamped
@@ -1135,8 +1133,15 @@ is registered there, an `attach_tab` for a tab another agent already drives is
 refused with who holds it and for how long, and a claim is dropped the moment its
 client's socket does — including an abrupt one, so a crashed agent cannot strand
 a tab. A client that reconnects re-asserts its claims, and gives up any it lost.
-When there is no daemon to ask, nothing is guarding the browser and the claim is
-skipped rather than failing closed.
+New tabs are claimed before the daemon returns their IDs. Without a confirmed
+claim the daemon refuses tab input and scripting. Give each agent its own MCP
+client and each session its own `session_id`.
+
+CDP keys, clicks, touch and scripts address the tab's renderer only. For
+throttled workloads use `game_probe`, `unthrottle` or step mode where supported.
+Managed headless Chrome starts with `--disable-background-timer-throttling`,
+`--disable-backgrounding-occluded-windows` and `--disable-renderer-backgrounding`.
+Use an isolated headless session for workflows that open browser-managed popups.
 
 So the shape is one bridge daemon, one companion, and any number of MCP servers
 behind it, each holding any number of sessions - a tab each, kept apart by those
@@ -1239,9 +1244,8 @@ drops every debugger attachment anyway.
 For isolated work, opt into Selenium explicitly. `profile_mode="temporary"` and
 `profile_mode="persistent"` are headless when `headless` is omitted; pass
 `headless=false` only when a visible MCP-owned Chrome is intentional. Persistent
-mode keeps a durable MCP-owned profile. For `attach`, the
-launcher — not the `headless` argument — determines whether the already-running
-Chrome is visible or headless.
+mode keeps a durable MCP-owned profile. Direct `attach` requires a dedicated
+headless instance and reserves its DevTools endpoint to one session at a time.
 
 `headless=true` cannot be combined with `current`: that mode drives a Chrome the
 user is looking at, so the request is refused outright rather than quietly
@@ -1250,13 +1254,13 @@ answered by some other browser. `auto` with `headless=true` resolves straight to
 the one way `auto` reaches a Selenium profile on a machine where `current` works
 perfectly.
 
-Start a durable visible Chrome for attach mode (visible is the launcher default):
+Start a dedicated headless Chrome for direct attach:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\start_managed_chrome.ps1 -ProfileId authorized -Port 9222 -WindowMode visible
+powershell -ExecutionPolicy Bypass -File scripts\start_managed_chrome.ps1 -ProfileId authorized -Port 9222
 ```
 
-Sign in to the sites you need in that window, keep it open, then let the agent attach:
+Let the agent attach to that running browser:
 
 ```json
 {
@@ -1264,24 +1268,15 @@ Sign in to the sites you need in that window, keep it open, then let the agent a
     "action": "open",
     "url": "https://example.com/",
     "session_id": "authorized",
-    "headless": false,
     "profile_mode": "attach",
     "debugger_address": "127.0.0.1:9222"
   }]
 }
 ```
 
-Chrome 136+ does not allow remote debugging against its normal default data directory. The included launcher therefore uses a separate durable profile. It feels like a normal visible Chrome window, keeps its logins, and remains open after MCP disconnects. See the [Chrome remote debugging security change](https://developer.chrome.com/blog/remote-debugging-port).
+Chrome 136+ restricts remote debugging on the default data directory. The launcher uses a separate durable profile that stays available after MCP disconnects. [Chrome remote debugging security change](https://developer.chrome.com/blog/remote-debugging-port)
 
 An ordinary Chrome window cannot accept a DevTools-port attach retroactively, which is why Web Search Neo includes its own companion extension. Codex's private extension/runtime isn't copied or required.
-
-Attach mode can also connect to a managed Chrome running without a window:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\start_managed_chrome.ps1 -ProfileId automation -Port 9223 -WindowMode headless
-```
-
-The `headless` argument cannot hide or reveal a Chrome process that is already running; for `attach`, `-WindowMode` on the launcher controls the actual window.
 
 ## Reading a page
 
@@ -1802,7 +1797,7 @@ Browser automation is not limited to DOM forms. The compact contract covers comm
 | `render`, `step`, `release_inputs` | Control the animation gate and safely reset held input. |
 | `look` | Turns a pointer-locked camera by exactly `dx`/`dy`, split into `steps` relative moves over `duration_ms` (engines that clamp one big jump per frame still turn fully). |
 | `wait_frames` | Lets N animation frames render - between the click that focuses a canvas and the first keys, which would otherwise be lost. |
-| `unthrottle` | When `game_probe.frame_health.throttled` is true, asks Chrome to treat the tab as focused and active and measures `raf_fps` again; says when only raising the window helps. |
+| `unthrottle` | When `game_probe.frame_health.throttled` is true, applies renderer emulation and measures `raf_fps` again. |
 | `screenshot` `wait_frames`, `pointer` `coordinate_space="image"` | Every capture reports image size, CSS box, `device_pixel_ratio`, `scale`, `frame_id` and `changed_since_last`; `pointer` can aim directly in the last capture's pixels. |
 | `frame_selector` | Targets a cross-origin game iframe such as the one used by Yandex Games. |
 | `env` | The page as an RL environment for a model that outputs action probabilities: `define` named actions (keys to hold or tap, a click) or just `keys`, the observation (a small pixel grid, a state script), `reward` and `done`; `reset`; `step` with an action name, an index or `probs` (sampled or argmax), or in per-key mode `key_probs` / `pressed` plus `frames` (how long); [`scripts/wsn_env.py`](scripts/wsn_env.py) is a Gymnasium-style client. See [docs/playing-games.md](docs/playing-games.md#a-model-that-outputs-probabilities-env). |

@@ -1,5 +1,21 @@
 # Architecture invariants
 
+## Browser focus and tab ownership
+
+The companion creates inactive tabs in existing normal windows. Its navigation
+and attach paths leave tab selection alone. Renderer focus emulation supports
+CDP input and scripts on the claimed tab. The daemon and worker require
+`foreground: true` for `Page.bringToFront`. The user can also select a tab from
+the companion popup.
+
+The daemon registers a newly created tab before returning its ID, confirms a
+claim before a debugger attaches to an existing tab, and checks each tab command
+against the claim register. A replacement reported by Chrome needs its own claim
+before it can receive commands. Out-of-process iframes use the frame ID read
+from the owning tab's DOM, with the debugger session bound to that tab. Owned
+Selenium browsers use private DevTools pipes. Direct attach leases a dedicated
+headless DevTools endpoint for the lifetime of the ChromeDriver service.
+
 ## Module boundaries and size gates
 
 The first extraction stage keeps `browser_tools.py` and `main.py` as compatibility

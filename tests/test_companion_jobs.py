@@ -39,6 +39,7 @@ def test_an_idle_tab_the_agent_opened_is_closed_and_nothing_else() -> None:
         return {removed: globalThis.__removed, settings, off};
         """,
         prelude=_JOBS_WORLD + """
+        chrome.debugger.getTargets = async () => [{tabId: 74, attached: true}];
         const old = Date.now() - 61 * 60 * 1000;
         globalThis.__seedSession({agent_activity: {activity: {
           "70": {tabId: 70, at: old, agent: "a", pid: 1, method: "tabs.create", claim: null, created: true},
@@ -46,11 +47,12 @@ def test_an_idle_tab_the_agent_opened_is_closed_and_nothing_else() -> None:
           "72": {tabId: 72, at: old, agent: "a", pid: 1, method: "tabs.create", claim: null, created: true},
           "73": {tabId: 73, at: Date.now() - 5 * 60 * 1000, agent: "a", pid: 1, method: "tabs.create", claim: null,
                  created: true},
+          "74": {tabId: 74, at: old, agent: "b", pid: 2, method: "tabs.create", claim: "b", created: true},
         }, retired: []}});
         """,
     )
     # 70: opened by the agent, an hour idle -> closed. 71: the person's own tab the agent only
-    # attached to -> never closed. 72: the person is looking at it -> left. 73: only five minutes.
+    # attached to -> never closed. 72 is selected, 73 is recent, and 74 has a debugger.
     assert outcome["removed"] == [70]
     assert outcome["settings"] == {"enabled": True, "minutes": 60}
     # Off is remembered, and the minutes are kept within 6 min .. 24 h.

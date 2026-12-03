@@ -391,7 +391,7 @@ def _hello(
     message: dict = {
         "type": "hello",
         "protocol": bridge_daemon.PROTOCOL if protocol is None else protocol,
-        "browser": {"name": "Test Chrome"},
+        "browser": {"name": "Test Chrome", "extension_version": "1.33.0"},
         "nonce": nonce,
     }
     if role is not None:
@@ -2066,9 +2066,7 @@ def test_a_claim_with_nobody_to_ask_is_not_a_refusal() -> None:
     try:
         answer = lonely.claim_tab(41)
         assert answer["status"] == "unavailable"
-        # Failing open: a browser nobody is guarding is still usable, and the
-        # caller's own in-process guard still covers the single-server case.
-        assert answer["granted"] is True
+        assert answer["granted"] is False
         assert "could not be asked" in answer["reason"]
         assert lonely.release_tab(41)["released"] is False
     finally:
@@ -2097,7 +2095,7 @@ def test_a_daemon_that_never_heard_of_claims_reads_as_unavailable() -> None:
     try:
         with _attached_client(daemon) as client:
             answer = client.claim_tab(41)
-            assert answer["status"] == "unavailable" and answer["granted"] is True
+            assert answer["status"] == "unavailable" and answer["granted"] is False
             assert "Unknown bridge control method" in answer["reason"]
     finally:
         daemon.shutdown()
@@ -2293,8 +2291,7 @@ def test_the_agents_own_group_does_not_win_a_minimized_window() -> None:
 
 
 @requires_node
-def test_a_tab_asked_for_in_front_opens_where_the_user_is_looking() -> None:
-    """Opting in has to give the old behaviour back, or it is not an escape hatch."""
+def test_legacy_active_flag_cannot_open_a_tab_in_front() -> None:
     outcome = _node_worker_eval(
         _WORKER_READY
         + _TAB_WORLD
@@ -2307,8 +2304,8 @@ def test_a_tab_asked_for_in_front_opens_where_the_user_is_looking() -> None:
         return globalThis.__world.created;
         """
     )
-    assert outcome["active"] is True
-    assert outcome["windowId"] == 2, "a tab to be watched belongs in the window in front"
+    assert outcome["active"] is False
+    assert outcome["windowId"] == 1
 
 
 @requires_node
@@ -2360,7 +2357,7 @@ def test_a_background_tab_prefers_the_focused_window_to_a_minimized_one() -> Non
 
 
 @requires_node
-def test_a_window_that_closes_under_the_new_tab_is_not_fatal() -> None:
+def test_a_window_that_closes_does_not_trigger_chrome_to_open_another() -> None:
     """The window is chosen and then used; a user can close it in between."""
     outcome = _node_worker_eval(
         _WORKER_READY
@@ -2371,25 +2368,21 @@ def test_a_window_that_closes_under_the_new_tab_is_not_fatal() -> None:
           {id: 1, focused: true, state: "normal"},
           {id: 3, focused: false, state: "normal"}];
         const attempts = [];
-        const create = chrome.tabs.create;
         chrome.tabs.create = async info => {
           attempts.push({...info});
-          if (info.windowId !== undefined) throw new Error("No window with id: 3.");
-          return create(info);
+          throw new Error("No window with id: 3.");
         };
         const socket = await openSocket();
         const answer = await ask(socket, "tabs.create", {url: "about:blank", group: "AI"});
         return {answer, attempts};
         """
     )
-    assert answer_error(outcome["answer"]) is None, "a closed window must not fail the call"
-    assert outcome["attempts"][0]["windowId"] == 3
-    assert "windowId" not in outcome["attempts"][1], "the retry must let Chrome choose"
-    assert outcome["answer"]["result"]["id"] == 7
+    assert "No window with id" in answer_error(outcome["answer"])
+    assert outcome["attempts"] == [{"active": False, "url": "about:blank", "windowId": 3}]
 
 
 @requires_node
-def test_a_browser_with_no_window_left_still_gets_its_tab() -> None:
+def test_a_browser_with_no_window_refuses_background_tab_creation() -> None:
     """Chrome can outlive its last window, and a tab has to live in one."""
     outcome = _node_worker_eval(
         _WORKER_READY
@@ -2402,10 +2395,8 @@ def test_a_browser_with_no_window_left_still_gets_its_tab() -> None:
         return {answer, created: globalThis.__world.created};
         """
     )
-    assert answer_error(outcome["answer"]) is None
-    # Chrome makes the window itself, and that window will raise itself: the one
-    # case where a background tab cannot help being seen.
-    assert outcome["created"] == {"url": "about:blank", "active": False}
+    assert "Open a normal Chrome window" in answer_error(outcome["answer"])
+    assert outcome["created"] is None
 
 
 @requires_node
@@ -2424,7 +2415,7 @@ def test_navigating_does_not_pull_the_screen_to_the_agents_tab() -> None:
     )
     assert outcome[0] == {"tabId": 7, "url": "https://example.test/"}
     assert "active" not in outcome[0], "the tab keeps whatever place the user gave it"
-    assert outcome[1] == {"tabId": 7, "url": "https://example.test/2", "active": True}
+    assert outcome[1] == {"tabId": 7, "url": "https://example.test/2"}
 
 
 @requires_node
@@ -2579,8 +2570,7 @@ def test_a_tab_another_debugger_holds_is_reported_rather_than_silently_broken() 
 
 
 @requires_node
-def test_activating_a_tab_still_raises_its_window() -> None:
-    """The one command that means "show me": it must keep working, and stay alone."""
+def test_bring_to_front_rejects_missing_or_non_boolean_opt_in() -> None:
     outcome = _node_worker_eval(
         _WORKER_READY
         + _TAB_WORLD
@@ -2588,12 +2578,80 @@ def test_activating_a_tab_still_raises_its_window() -> None:
         + """
         globalThis.__world.windows = [{id: 1, focused: true}];
         const socket = await openSocket();
-        await ask(socket, "tabs.activate", {tabId: 7});
-        return {updated: globalThis.__world.updated, raised: globalThis.__world.raised};
+        const cdp = [];
+        chrome.debugger.sendCommand = async (target, method) => {
+          if (method === "Page.bringToFront") cdp.push(target);
+          return {};
+        };
+        const params = {tabId: 7, method: "Page.bringToFront"};
+        const legacy = await ask(socket, "tabs.activate", {tabId: 7});
+        const defaultShow = await ask(socket, "cdp.send", params);
+        const textShow = await ask(socket, "cdp.send", {...params, foreground: "true"});
+        const optedIn = await ask(socket, "cdp.send", {...params, foreground: true});
+        return {legacy, defaultShow, textShow, optedIn, cdp,
+                updated: globalThis.__world.updated, raised: globalThis.__world.raised};
         """
     )
-    assert outcome["updated"] == [{"tabId": 7, "active": True}]
-    assert outcome["raised"] == [{"windowId": 1, "focused": True}]
+    assert "Unknown bridge method" in answer_error(outcome["legacy"])
+    assert "foreground: true" in answer_error(outcome["defaultShow"])
+    assert "foreground: true" in answer_error(outcome["textShow"])
+    assert answer_error(outcome["optedIn"]) is None
+    assert outcome["cdp"] == [{"tabId": 7}]
+    assert outcome["updated"] == outcome["raised"] == []
+
+
+@requires_node
+def test_replacement_does_not_redirect_input_to_a_different_tab() -> None:
+    outcome = _node_worker_eval(
+        _WORKER_READY + _VERIFIED_SOCKET + """
+        const socket = await openSocket();
+        globalThis.__replaced(8, 7);
+        const input = [];
+        chrome.debugger.sendCommand = async (target, method) => {
+          if (method.startsWith("Input.")) input.push(target);
+          return {};
+        };
+        const refused = await ask(socket, "cdp.send", {tabId: 7, method: "Input.dispatchKeyEvent"});
+        const resolved = await ask(socket, "tabs.resolve", {tabId: 7});
+        return {refused, resolved, input};
+        """,
+        prelude="chrome.tabs.onReplaced = {addListener: fn => { globalThis.__replaced = fn; }};",
+    )
+    assert "Chrome replaced it with tab 8" in answer_error(outcome["refused"])
+    assert outcome["resolved"]["result"]["replaced_by"] == 8
+    assert outcome["input"] == []
+
+
+@requires_node
+def test_iframe_input_uses_the_frame_id_from_the_owning_tab() -> None:
+    outcome = _node_worker_eval(
+        _WORKER_READY + _VERIFIED_SOCKET + """
+        const attached = [], input = [];
+        chrome.debugger.sendCommand = async (target, method, params) => {
+          if (method === "Runtime.evaluate") return {result: {value: {src: "https://same.test/"}}};
+          if (method === "DOM.getDocument") return {root: {nodeId: 1}};
+          if (method === "DOM.querySelector") return {nodeId: 2};
+          if (method === "DOM.describeNode") return {node: {frameId: "frame-" + target.tabId}};
+          if (method === "Target.attachToTarget") {
+            attached.push(params.targetId);
+            return {sessionId: "session-" + target.tabId};
+          }
+          if (method.startsWith("Input.")) input.push(target);
+          return {};
+        };
+        const socket = await openSocket();
+        await ask(socket, "frames.resolve", {tabId: 7, selector: "iframe"});
+        await ask(socket, "frames.resolve", {tabId: 8, selector: "iframe"});
+        const key = {tabId: 7, method: "Input.dispatchKeyEvent"};
+        const refused = await ask(socket, "cdp.send", {...key, sessionId: "session-8"});
+        const allowed = await ask(socket, "cdp.send", {...key, sessionId: "session-7"});
+        return {attached, input, refused, allowed};
+        """
+    )
+    assert outcome["attached"] == ["frame-7", "frame-8"]
+    assert "does not belong to tab 7" in answer_error(outcome["refused"])
+    assert answer_error(outcome["allowed"]) is None
+    assert outcome["input"] == [{"tabId": 7, "sessionId": "session-7"}]
 
 
 def test_a_first_frame_that_is_not_an_object_is_refused_with_a_reason() -> None:
@@ -3267,7 +3325,7 @@ def test_driver_opens_new_tabs_in_ai_group_without_taking_the_screen() -> None:
     assert navigations and navigations[0]["url"] == "https://example.test/"
     # The user's view is theirs: an agent navigating its own tab must not pull
     # the screen away from whatever they are reading in another one.
-    assert all(params["active"] is False for params in navigations)
+    assert all("active" not in params for params in navigations)
     assert all(method != "tabs.activate" for method, _ in bridge.calls)
 
 
@@ -3278,25 +3336,6 @@ def test_driver_claims_an_existing_tab_without_raising_it() -> None:
     # 1.30: the debugger is attached as its own step, before anything is asked of the tab
     assert [method for method, _ in bridge.calls] == ["tabs.get", "debugger.attach", "events.subscribe"]
     assert all(method != "tabs.create" for method, _ in bridge.calls)
-
-
-def test_a_foreground_driver_still_opens_claims_and_navigates_in_front() -> None:
-    """The old behaviour is one flag away for whoever is watching the agent work."""
-    bridge = _FakeBridge()
-    driver = ChromeBridgeDriver(bridge=bridge, tab_group="AI", foreground=True)
-    driver.get("https://example.test/")
-    assert bridge.calls[0] == (
-        "tabs.create",
-        {"url": "about:blank", "group": "AI", "active": True},
-    )
-    assert any(
-        method == "tabs.navigate" and params["active"] is True
-        for method, params in bridge.calls
-    )
-
-    claimed = _FakeBridge()
-    ChromeBridgeDriver(bridge=claimed, tab_id=41, tab_group="AI", foreground=True)
-    assert [method for method, _ in claimed.calls[:2]] == ["tabs.get", "tabs.activate"]
 
 
 def test_a_screenshot_waits_longer_than_a_script_and_says_why_when_it_cannot() -> None:
@@ -3342,8 +3381,12 @@ def test_a_background_driver_can_still_be_told_to_show_the_tab() -> None:
     """Background mode is a default, not a cage: "show me" stays one call away."""
     bridge = _FakeBridge()
     driver = ChromeBridgeDriver(bridge=bridge, tab_group="AI")
-    driver.activate_tab()
-    assert ("tabs.activate", {"tabId": 41}) in bridge.calls
+    with pytest.raises(ValueError, match="foreground: true"):
+        driver.activate_tab()
+    driver.activate_tab(foreground=True)
+    driver.get("https://example.test/")
+    assert ("cdp.send", {"tabId": 41, "method": "Page.bringToFront", "params": {}, "foreground": True}) in bridge.calls
+    assert bridge.calls[-1] == ("tabs.navigate", {"tabId": 41, "url": "https://example.test/"})
 
 
 def test_driver_keeps_held_modifier_across_atomic_key_actions() -> None:
@@ -3772,6 +3815,7 @@ OWNED_BROWSER_ONLY_CDP_METHODS = {
     "Browser.grantPermissions": "sessions/context.py: context overrides are refused on current/attach",
     "Browser.setDownloadBehavior": "page_guards.setup_owned: downloads rerouted only in owned browsers",
     "Page.setDownloadBehavior": "page_guards.setup_owned: the fallback of the line above",
+    "Storage.clearCookies": "actions/cookie_scope.py: browser-wide clearing is limited to owned profiles",
     "Target.getTargets": ("sessions/windows.py: window handles of server-launched Selenium browsers only; "
                           "tab_actions gates every call on windows.uses_windows (never the companion)"),
 }
@@ -3835,7 +3879,8 @@ def test_the_companion_allows_exactly_the_methods_the_server_sends() -> None:
     allowed = _allowed_cdp_methods()
     owned_only = set(OWNED_BROWSER_ONLY_CDP_METHODS)
     used = _cdp_names_in_python()
-    unclassified = used - allowed - RECEIVED_CDP_EVENTS - owned_only
+    explicit_foreground = {"Page.bringToFront"}
+    unclassified = used - allowed - RECEIVED_CDP_EVENTS - owned_only - explicit_foreground
     assert not unclassified, (
         f"DevTools method(s) {sorted(unclassified)} are used by the server but the "
         "companion would refuse them. Add each to ALLOWED_CDP_METHODS in "
@@ -3847,6 +3892,7 @@ def test_the_companion_allows_exactly_the_methods_the_server_sends() -> None:
     # a capability kept open for nothing.
     assert not allowed & RECEIVED_CDP_EVENTS
     assert not allowed & owned_only
+    assert not allowed & explicit_foreground
     assert owned_only <= used, "an owned-browser-only entry no longer used: drop it"
 
 

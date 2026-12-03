@@ -8,7 +8,7 @@ import os
 import sys
 from typing import Annotated, Any, Literal
 from mcp.server.fastmcp import FastMCP, Image
-from pydantic import Field, ValidationError
+from pydantic import Field, StrictBool, ValidationError
 
 from web_search_neo.contract.notes import _SERVER_INSTRUCTIONS, _ARGUMENT_RECOVERY
 from web_search_neo.contract.budget import add_session_preview
@@ -32,7 +32,7 @@ from web_search_neo.fetch import content as fetch_content
 from web_search_neo import dispatch
 
 
-__version__ = "1.32.0"
+__version__ = "1.33.0"
 
 log = configure_server_log()  # per-user state dir; see log_setup.py
 
@@ -395,7 +395,7 @@ async def browser_open_page(
     locale: str | None = None,
     geolocation: dict[str, Any] | None = None,
     persist: bool | None = None, keep_beforeunload: bool | None = None,
-    auto_launch: bool = False, window_mode: WindowMode = "normal", attach_timeout_seconds: float | None = None,
+    auto_launch: bool = False, window_mode: WindowMode = "hidden", attach_timeout_seconds: float | None = None,
 ) -> dict[str, Any]:
     """Open isolated by default; an existing session keeps its mode, current is explicit.
 
@@ -549,7 +549,7 @@ async def browser_setup_current_chrome(wait_seconds: float = 1.0) -> dict[str, A
 
 
 @mcp.tool()
-async def browser_launch_chrome(window_mode: WindowMode = "normal", wait_seconds: float = 30.0) -> dict[str, Any]:
+async def browser_launch_chrome(window_mode: WindowMode = "hidden", wait_seconds: float = 30.0) -> dict[str, Any]:
     return await asyncio.to_thread(ensure_browser, chrome_bridge.get_chrome_bridge(), window_mode, wait_seconds)
 
 
@@ -1398,9 +1398,9 @@ async def browser_action_index(group: str | None = None) -> dict[str, Any]:
 
 
 @mcp.tool()
-async def browser_show(session_id: str = "default") -> dict[str, Any]:
-    """Explicitly put one browser session in the foreground."""
-    return await asyncio.to_thread(browser_tools.show_session, session_id)
+async def browser_show(session_id: str = "default", foreground: StrictBool = False) -> dict[str, Any]:
+    """Show one browser session when the user explicitly asks."""
+    return await asyncio.to_thread(browser_tools.show_session, session_id, foreground=foreground)
 
 
 @mcp.tool()
@@ -1951,7 +1951,7 @@ _ACTIONS: dict[str, ActionSpec] = {
             "show",
             browser_show,
             "session",
-            "Bring one session to the foreground; this may interrupt the user.",
+            "Show one session at the user's request. Requires foreground: true.",
         ),
         _action(
             "context",

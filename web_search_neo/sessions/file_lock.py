@@ -41,6 +41,27 @@ def _thread_lock(key: str) -> threading.RLock:
         return _THREAD_LOCKS.setdefault(key, threading.RLock())
 
 
+def _lock_file(handle) -> None:
+    if os.name == "nt":
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def try_lease(path: Path):
+    """Lock a file until the returned handle is closed, including across threads."""
+    lock_path = Path(str(path) + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = lock_path.open("a+b")
+    try:
+        _lock_file(handle)
+    except OSError:
+        handle.close()
+        raise
+    return handle
+
+
 @contextmanager
 def exclusive(path: Path, timeout: float = _LOCK_TIMEOUT_SECONDS) -> Iterator[None]:
     """Hold an exclusive lock on ``<path>.lock`` for the duration of the block.
@@ -68,11 +89,7 @@ def exclusive(path: Path, timeout: float = _LOCK_TIMEOUT_SECONDS) -> Iterator[No
         try:
             while True:
                 try:
-                    if os.name == "nt":
-                        handle.seek(0)
-                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                    else:
-                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    _lock_file(handle)
                     break
                 except OSError:
                     if time.monotonic() >= deadline:

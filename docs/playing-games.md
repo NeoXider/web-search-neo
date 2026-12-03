@@ -547,10 +547,9 @@ the game's, not the browser's.
   covered window: `requestAnimationFrame` drops to a frame a second or stops, and a
   game that reads input per frame drops keys. `game_probe` reports
   `frame_health: {raf_fps, throttled, throttle_reason, hint}`. The `unthrottle`
-  action asks Chrome to treat the tab as focused and active and measures again; when
-  `still_throttled` stays true the window itself is covered, and only raising it
-  helps (`show`, with the user's consent). Browsers the server launches start with
-  background throttling switched off; the user's own Chrome (`current`) does not.
+  action applies emulation in the renderer and measures again. If
+  `still_throttled` stays true, use step mode where supported or an isolated headless
+  session. The managed Chrome launcher supplies background throttling flags.
 - **Focus lands on the next frames.** The click that focuses a canvas takes effect
   on the game's following frames; keys sent in the same instant are lost. Put
   `{"action": "wait_frames", "frames": 2}` between the click and the keys.

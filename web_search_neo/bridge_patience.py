@@ -37,7 +37,7 @@ from typing import Any, Callable
 # Commands whose answer time says how busy Chrome is, not how heavy a page is: none of
 # them runs page code or waits for a load. `tabs.create` is left out because a companion
 # older than 1.30 sits ten seconds on a blank tab for a reason that is not load.
-PROBE_METHODS = frozenset({"debugger.attach", "tabs.get", "tabs.list", "tabs.activate", "events.subscribe"})
+PROBE_METHODS = frozenset({"debugger.attach", "tabs.get", "tabs.list", "events.subscribe"})
 
 
 class BuiltIn(float):

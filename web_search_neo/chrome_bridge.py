@@ -1053,6 +1053,9 @@ class ChromeBridge:
                 raise ChromeBridgeError(pending.error)
             if isinstance(pending.followed, dict):
                 self._note_followed(pending.followed)
+            if method == "tabs.create" and isinstance(pending.result, dict) and bridge_daemon.BROWSER_RUN_KEY in pending.result:
+                with self._state_lock:
+                    self._claimed[int(pending.result["id"])] = pending.result[bridge_daemon.BROWSER_RUN_KEY]
             return pending.result
         finally:
             with self._state_lock:
@@ -1181,13 +1184,8 @@ class ChromeBridge:
             to be shown to a person, and ``holder`` describes the other client.
             Do not start the session.
         ``unavailable``
-            There was nobody to ask - no daemon, an older daemon that does not
-            know about claims, or a link that dropped mid-question. ``reason``
-            says which. This is not a refusal and must not be treated as one:
-            proceed as before, with whatever in-process guard you already have.
-            ``granted`` is ``True`` for exactly this reason, so a caller that
-            only looks at ``granted`` fails open rather than locking itself out
-            of a browser it could have used.
+            The daemon could not confirm ownership. ``granted`` is false and
+            ``reason`` describes the failure.
 
         Only ``profile_mode: "current"`` has a browser to share; the Selenium
         modes drive a Chrome of their own, where a claim is meaningless and this
@@ -1201,14 +1199,14 @@ class ChromeBridge:
             # link - means the question was never put, which is a different fact.
             return {
                 "status": "unavailable",
-                "granted": True,
+                "granted": False,
                 "tab_id": int(tab_id),
                 "reason": f"The bridge daemon could not be asked about tab {tab_id}: {exc}",
             }
         if not isinstance(answer, dict):
             return {
                 "status": "unavailable",
-                "granted": True,
+                "granted": False,
                 "tab_id": int(tab_id),
                 "reason": f"The bridge daemon answered a tab claim with {answer!r}",
             }
@@ -1450,18 +1448,8 @@ class _BridgeSwitchTo:
 class ChromeBridgeDriver:
     """WebDriver-shaped adapter that controls an already-open Chrome via extension.
 
-    ``foreground`` decides whether this driver is allowed to take the screen. It
-    is false by default, which is the point of the mode: the browser belongs to
-    the user and they are usually still working in it, so the tab opens in the
-    background, navigations leave their view alone, and claiming a tab does not
-    raise it. Passing ``foreground=True`` restores the old behaviour exactly - a
-    tab that opens in front, stays in front through every navigation and is
-    raised when it is claimed - for a caller who is watching the agent work.
-
-    Nothing else changes: input, screenshots and scripts all go through the
-    debugger, which addresses the tab's renderer and does not care which tab is
-    on screen. :meth:`activate_tab` is the explicit "show me this" in either
-    mode, for a caller who wants to hand the tab back to the user.
+    New tabs open in the background. Input, screenshots and scripts go through
+    the debugger for that tab. A user-requested show is a one-shot operation.
     """
 
     is_extension_bridge = True
@@ -1471,12 +1459,9 @@ class ChromeBridgeDriver:
         bridge: ChromeBridge | None = None,
         tab_id: int | None = None,
         tab_group: str = DEFAULT_TAB_GROUP,
-        *,
-        foreground: bool = False,
     ) -> None:
         self.bridge = bridge or get_chrome_bridge()
         self.tab_group = tab_group.strip() or DEFAULT_TAB_GROUP
-        self.foreground = bool(foreground)
         self._script_timeout = 15.0
         self._page_load_timeout = 30.0
         self._frame_session_id: str | None = None
@@ -1494,17 +1479,15 @@ class ChromeBridgeDriver:
             # behind. A longer wait costs nothing when the answer is fast.
             tab = self.bridge.request(
                 "tabs.create",
-                {"url": "about:blank", "group": self.tab_group, "active": self.foreground},
+                {"url": "about:blank", "group": self.tab_group, "active": False},
                 timeout=float(os.environ.get("WSN_TAB_CREATE_TIMEOUT", "60")),
             )
         else:
-            # Claiming a tab the user pointed at can be a "show me" moment, but
-            # only when someone is watching: a background session that raised the
-            # claimed tab would interrupt exactly the work it was told not to.
             tab = self.bridge.request("tabs.get", {"tabId": int(tab_id)}, timeout=10.0)
-            if self.foreground:
-                tab = self.bridge.request(
-                    "tabs.activate", {"tabId": int(tab_id)}, timeout=10.0
+            if tab.get("discarded") or tab.get("status") == "unloaded":
+                raise ChromeBridgeError(
+                    f"Chrome tab {tab_id} is discarded. Open a new background tab, "
+                    "or ask the user to select that tab before attaching."
                 )
         self.tab_id = int(tab["id"])
         self.actual_tab_group = tab.get("group")
@@ -1559,20 +1542,20 @@ class ChromeBridgeDriver:
         # 15 s is the built-in default and may grow on a busy machine; another value is a caller's own limit.
         return patient(self.bridge, 15.0 + extra) if self._script_timeout == 15.0 else self._script_timeout + extra
 
-    def activate_tab(self) -> dict[str, Any]:
-        """Put this tab in front and raise its window - the only call that may.
-
-        Nothing in the driver calls this on its own any more. It is here so that
-        a caller with a reason to interrupt the user ("here is the page you asked
-        to see") can say so out loud, in one place that is easy to audit.
-        """
-        return self.bridge.request("tabs.activate", {"tabId": self.tab_id}, timeout=10.0)
+    def activate_tab(self, *, foreground: bool = False) -> dict[str, Any]:
+        """Show this tab once at the user's request."""
+        if foreground is not True:
+            raise ValueError("Showing a tab requires foreground: true.")
+        return self.bridge.request(
+            "cdp.send", {"tabId": self.tab_id, "method": "Page.bringToFront", "params": {}, "foreground": True},
+            timeout=10.0,
+        )
 
     def get(self, url: str) -> None:
         self.switch_to.default_content()
         self.bridge.request(
             "tabs.navigate",
-            {"tabId": self.tab_id, "url": url, "active": self.foreground},
+            {"tabId": self.tab_id, "url": url},
             timeout=self._page_load_timeout,
         )
 
@@ -1926,14 +1909,11 @@ def close_current_chrome_tabs(
     gap was only ever on this side.
 
     Closing someone's tab cannot be undone, so the ids are the caller's to name -
-    there is deliberately no "close everything" here - and two kinds are refused
-    unless asked for by name:
+    there is deliberately no "close everything" here. Two kinds are skipped:
 
-    * pinned tabs, which are the set a person keeps on purpose and the last thing
-      a sweep of "unneeded" tabs should take with it;
-    * tabs another agent is driving, because closing one pulls the page out from
-      under a session mid-run. A tab this server drives is not refused: the
-      caller can see from the listing that it is theirs.
+    * pinned tabs, unless the caller passes ``include_pinned``;
+    * tabs another agent is driving. ``include_claimed`` is accepted for
+      compatibility and cannot override another client's claim.
 
     ``removed: false`` from the extension settles nothing on its own - it answers
     that way whenever ``chrome.tabs.remove`` throws, and a tab the user closed by
@@ -1980,11 +1960,10 @@ def close_current_chrome_tabs(
                 "url": tab.get("url"),
             })
             continue
-        if tab.get("driven_by") and not tab.get("driven_by_me") and not include_claimed:
+        if tab.get("driven_by") and not tab.get("driven_by_me"):
             skipped.append({
                 "tab_id": tab_id,
-                "reason": "another agent is driving this tab (%s); pass "
-                          "include_claimed to close it anyway" % tab.get("driven_by"),
+                "reason": f"another agent is driving this tab ({tab['driven_by']})",
                 "title": tab.get("title"),
                 "url": tab.get("url"),
             })

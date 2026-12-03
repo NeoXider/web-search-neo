@@ -37,8 +37,8 @@ _AUTOMATION_SKILL = {
     },
     "focus": {
         "default": "Open, attach, navigate, input, and screenshot stay background; new temporary/persistent browsers default headless.",
-        "opt_in": "Only web_action show(session_id) may request foreground focus.",
-        "window_state": "show activates the tab or calls Page.bringToFront; it never minimizes, maximizes, restores, or resizes.",
+        "opt_in": "Call web_action show with foreground=true only when the user asks.",
+        "window_state": "show calls Page.bringToFront once on the selected session.",
     },
     "elements": {
         "scope": "page_elements counts the whole existing DOM, not only the viewport, including open shadow roots and same-origin frames.",
@@ -390,7 +390,7 @@ _SKILL_SECTIONS: dict[str, dict[str, Any]] = {
             "Tapping a held key, pressing a touch id already down, or a point outside the window are refused before anything reaches the page: fix them, do not retry.",
             "After a failed input batch held_keys over-reports on purpose. Call release_inputs rather than reading it.",
             "Text into a canvas (Unity WebGL): type_text mode='keys' presses one key per character, any script; insertText never reaches a canvas engine.",
-            "Throttling: game_probe.frame_health says throttled=true with a reason when Chrome holds frames back (hidden tab, covered or unfocused window); input is then lost and screenshots lag. Try unthrottle; if raf_fps stays low only raising the window helps (show, with the user's consent).",
+            "Throttling: game_probe.frame_health reports stalled frames. Try unthrottle; if raf_fps stays low, use step mode or a headless isolated session.",
             "Focus lands on the next frames: after the click that focuses a canvas, wait_frames {frames: 2-3} before keys, or the first keys are lost.",
             "Fresh frames: screenshot wait_frames=N renders N frames first; frame_id and changed_since_last tell a new image from a repeat.",
             "Aiming from an image: every screenshot reports image size, css_box, device_pixel_ratio and scale; pointer coordinate_space='image' takes the image's pixels directly.",

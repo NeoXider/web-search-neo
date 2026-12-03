@@ -15,7 +15,6 @@ import {
   networkRow,
   nextSeq,
   pushEntry,
-  sameFrameUrl,
   trackPending,
 } from "./events.js";
 import {agentMessage, applyGlobalBadge, jobCommands, noteAgentCommand} from "./agent-badges.js";
@@ -162,7 +161,7 @@ let enabledPromise = null;
 let runPromise = null;
 let mintedRun = null;
 const attachedTabs = new Set();
-// `${tabId}:${url}` -> {tabId, url, sessionId, targetId}
+// `${tabId}:${targetId}` -> {tabId, sessionId, targetId}
 const childSessions = new Map();
 // tabId -> {domains: Set, startedAt, includeHeaders}
 const capture = new Map();
@@ -182,7 +181,7 @@ async function restoreState() {
         requestMocks.set(Number(tabId), entries);
       }
       for (const entry of stored.childSessions || []) {
-        childSessions.set(`${entry.tabId}:${entry.url}`, {...entry, tabId: Number(entry.tabId)});
+        childSessions.set(`${entry.tabId}:${entry.targetId}`, {...entry, tabId: Number(entry.tabId)});
       }
       quietUnload.restore(stored.quietUnload);
       for (const item of stored.capture || []) {
@@ -310,14 +309,12 @@ export const ALLOWED_CDP_METHODS = new Set([
   "Network.setExtraHTTPHeaders",
   "Network.setUserAgentOverride",
   "Page.addScriptToEvaluateOnNewDocument",
-  "Page.bringToFront",
   "Page.captureScreenshot",
   "Page.getLayoutMetrics",
   "Page.reload",
   "Page.removeScriptToEvaluateOnNewDocument",
   "Page.setWebLifecycleState",
   "Runtime.evaluate",
-  "Storage.clearCookies",
   "Storage.getCookies",
   "Storage.setCookies",
 ]);
@@ -473,13 +470,6 @@ async function cdpSend({tabId, sessionId, method, params = {}}) {
   return chrome.debugger.sendCommand(target, method, params);
 }
 
-function findChildSession(tabId, url) {
-  for (const entry of childSessions.values()) {
-    if (entry.tabId === tabId && sameFrameUrl(entry.url, url)) return entry;
-  }
-  return null;
-}
-
 async function resolveFrame(tabId, selector) {
   await ensureDebugger(tabId);
   const evaluated = await cdpSend({
@@ -494,25 +484,23 @@ async function resolveFrame(tabId, selector) {
   if (!info) throw new Error(`No iframe matches selector: ${selector}`);
   if (info.sameOrigin) return {sameOrigin: true, sessionId: null, url: info.src};
 
-  const cached = findChildSession(tabId, info.src);
+  // An OOPIF's target ID is its frame ID. Read it from the iframe in this
+  // tab's DOM, where another tab loading the same URL cannot match.
+  const {root} = await cdpSend({tabId, method: "DOM.getDocument", params: {depth: 0}});
+  const {nodeId} = await cdpSend({tabId, method: "DOM.querySelector", params: {nodeId: root.nodeId, selector}});
+  if (!nodeId) throw new Error(`No iframe matches selector: ${selector}`);
+  const {node} = await cdpSend({tabId, method: "DOM.describeNode", params: {nodeId}});
+  const targetId = node.frameId;
+  if (!targetId) throw new Error(`Cross-origin iframe target is unavailable: ${info.src}`);
+  const key = `${tabId}:${targetId}`;
+  const cached = childSessions.get(key);
   if (cached) return {sameOrigin: false, sessionId: cached.sessionId, url: info.src};
-
-  const targets = await cdpSend({tabId, method: "Target.getTargets"});
-  const target = (targets.targetInfos || []).find(item =>
-    item.type === "iframe" && sameFrameUrl(item.url, info.src)
-  );
-  if (!target) throw new Error(`Cross-origin iframe target is unavailable: ${info.src}`);
   const attached = await cdpSend({
     tabId,
     method: "Target.attachToTarget",
-    params: {targetId: target.targetId, flatten: true},
+    params: {targetId, flatten: true},
   });
-  childSessions.set(`${tabId}:${info.src}`, {
-    tabId,
-    url: info.src,
-    sessionId: attached.sessionId,
-    targetId: target.targetId,
-  });
+  childSessions.set(key, {tabId, sessionId: attached.sessionId, targetId});
   persistState();
   return {sameOrigin: false, sessionId: attached.sessionId, url: info.src};
 }
@@ -542,31 +530,10 @@ const commands = {
     return serializeTab(await chrome.tabs.get(Number(tabId)), await groupMap());
   },
 
-  // `active` is Chrome's own word and keeps its meaning: false leaves the tab
-  // in the background, where an agent's tab belongs unless someone asked to
-  // watch it. It defaults to false because the browser is the user's and they
-  // are usually still in it; a caller that wants the old behaviour - a tab that
-  // opens in front and stays there - sends active: true.
-  async "tabs.create"({url = "about:blank", group = "AI", active = false}) {
-    const wanted = Boolean(active);
-    const windowId = await windowForNewTab(group, wanted);
-    let tab;
-    try {
-      tab = await chrome.tabs.create({
-        url,
-        active: wanted,
-        ...(windowId === null ? {} : {windowId}),
-      });
-    } catch (error) {
-      // The window is chosen and then used, and a user can close it in between:
-      // Chrome answers "No window with id: N" and the agent, which asked only
-      // for a tab, is told about a window it never mentioned. Asking again
-      // without naming one is the same request with a free hand, so it is worth
-      // one attempt before the failure is passed on.
-      if (windowId === null) throw error;
-      console.warn(`bridge: window ${windowId} is gone, opening the tab anywhere`, error);
-      tab = await chrome.tabs.create({url, active: wanted});
-    }
+  async "tabs.create"({url = "about:blank", group = "AI"}) {
+    const windowId = await windowForNewTab(group);
+    if (windowId === null) throw new Error("Open a normal Chrome window before creating a background agent tab.");
+    const tab = await chrome.tabs.create({url, active: false, windowId});
     await ensureGroup(tab.id, group);
     // A blank tab has nothing to load and the server navigates it next, so it is not
     // worth the ten seconds a busy Chrome can take to call it "complete".
@@ -574,25 +541,14 @@ const commands = {
     return serializeTab(await waitForTab(tab.id, patience), await groupMap());
   },
 
-  // Navigating says nothing about who should be looking at the tab, so it no
-  // longer decides: without `active` the tab keeps whatever place it had, and a
-  // foreground session passes active: true to keep its tab in front.
-  async "tabs.navigate"({tabId, url, active = false}) {
+  async "tabs.navigate"({tabId, url}) {
     const numericId = Number(tabId);
     for (const [key, entry] of childSessions) {
       if (entry.tabId === numericId) childSessions.delete(key);
     }
     persistState();
-    await chrome.tabs.update(numericId, {url, ...(active ? {active: true} : {})});
+    await chrome.tabs.update(numericId, {url});
     return serializeTab(await waitForTab(numericId), await groupMap());
-  },
-
-  // Unchanged, and the only command that may take the screen: it means "show me
-  // this tab", so it raises the window too. Nothing calls it on its own.
-  async "tabs.activate"({tabId}) {
-    const tab = await chrome.tabs.update(Number(tabId), {active: true});
-    await chrome.windows.update(tab.windowId, {focused: true});
-    return serializeTab(tab, await groupMap());
   },
 
   async "tabs.remove"({tabId}) {
@@ -625,6 +581,11 @@ const commands = {
 
   async "cdp.send"(params) {
     const method = String(params?.method || "");
+    const tabId = Number(params.tabId);
+    if (method === "Page.bringToFront") {
+      if (params.foreground !== true) throw new Error("Page.bringToFront requires foreground: true.");
+      return cdpSend({tabId, method});
+    }
     if (!ALLOWED_CDP_METHODS.has(method)) {
       // The peer is authenticated, not trusted with the whole protocol. Every
       // method the MCP contract actually exposes is listed above; anything else
@@ -639,7 +600,11 @@ const commands = {
       const standIn = presenceStandIn(method, params);
       if (standIn !== undefined) return standIn;
     }
-    return cdpSend({...params, tabId: Number(params.tabId)});
+    if (params.sessionId && ![...childSessions.values()].some(entry =>
+      entry.tabId === tabId && entry.sessionId === params.sessionId)) {
+      throw new Error(`Debugger session does not belong to tab ${tabId}.`);
+    }
+    return cdpSend({...params, tabId});
   },
 
   async "console.get"({tabId}) {
@@ -1010,15 +975,18 @@ export async function handleCommand(connection, message) {
     await restoreState();
     await refuseWhilePaused(method); // the popup's Take over: the person drives, agents wait
     params = method === "tabs.resolve" ? raw : await tabFollower.redirect(raw);
+    if (params !== raw) {
+      // The daemon authorized the original ID. The server must claim the
+      // replacement before sending an action to it.
+      throw new Error(`No tab with given id ${raw.tabId}; Chrome replaced it with tab ${params.tabId}.`);
+    }
     const handler = commands[method];
     if (!handler) throw new Error(`Unknown bridge method: ${method}`);
     payload = {result: await handler(params)};
-    // Said on the answer, so the server moves its session and claim to the new id.
-    if (params !== raw) payload.tab_followed = {from: Number(raw.tabId), to: params.tabId};
   } catch (error) {
     payload = {error: `${error?.name || "Error"}: ${error?.message || error}`};
   }
-  noteAgentCommand(message, params, payload);
+  noteAgentCommand(message, raw, payload);
   sendResult(connection, id, payload);
 }
 

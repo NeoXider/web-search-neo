@@ -5,7 +5,21 @@ import sys
 
 import pytest
 
-from web_search_neo import browser_tools
+from web_search_neo import browser_tools, managed_attach
+
+
+def test_managed_attach_requires_headless_and_reserves_the_endpoint(monkeypatch, tmp_path):
+    monkeypatch.setattr(managed_attach, "token_path", lambda: tmp_path / "bridge-token")
+    version = {"User-Agent": "Chrome/153"}
+    monkeypatch.setattr(managed_attach, "debugger_version", lambda _address: version)
+    with pytest.raises(ValueError, match="dedicated headless Chrome"):
+        managed_attach.lease("127.0.0.1:9222")
+    version["User-Agent"] = "HeadlessChrome/153"
+    with managed_attach.lease("127.0.0.1:9222"):
+        with pytest.raises(RuntimeError, match="Could not reserve Chrome"):
+            managed_attach.lease("localhost:9222")
+    with managed_attach.lease("localhost:9222"):
+        pass
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows launch flags")

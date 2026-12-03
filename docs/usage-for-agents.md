@@ -54,10 +54,11 @@ default** (`WEB_SEARCH_NEO_FETCH_SOLVER` names a registered one).
   The action index carries a preview within its response budget. Choose by title/label and
   last URL, check profile/visibility/state, and use
   the supplied `resume_action`. Do not start over merely because the active roster is empty.
-- Several agents and sessions share that Chrome through one bridge daemon, a tab
-  each, and an agent that hangs delays only itself.
+- Give each agent its own MCP client and each current-Chrome session its own tab.
+  The bridge requires ownership before acting. Set `foreground: true` on `show`
+  only when the user asks to see that tab.
 - If current Chrome is unavailable, read `browser_status.current_chrome.health`.
-  The explicit `launch_chrome` action starts the usual profile if closed.
+  The explicit `launch_chrome` action starts the usual profile hidden by default.
   `setup_current_chrome` gives the installation steps if the worker is disconnected.
 - The default debugger attach starts at 60 seconds and grows up to 240 seconds
   while Chrome answers the tab probe. Use `attach_timeout_seconds` to set the

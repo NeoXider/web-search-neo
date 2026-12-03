@@ -49,7 +49,7 @@ def claimed(monkeypatch):
 def test_navigate_updates_the_same_borrowed_tab_without_taking_ownership(claimed):
     session, bridge = claimed
     response = asyncio.run(extra_actions.browser_navigate("https://example.test/after", "visible"))
-    assert bridge.calls == [("tabs.navigate", {"tabId": 71, "url": "https://example.test/after", "active": False})]
+    assert bridge.calls == [("tabs.navigate", {"tabId": 71, "url": "https://example.test/after"})]
     assert response["url"] == "https://example.test/after" and response["current_tab_id"] == 71
     assert browser_tools._sessions["visible"] is session and session.owns_tab is False
 

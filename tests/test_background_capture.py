@@ -59,11 +59,22 @@ assert.equal(ack.calls.at(-1),'Page.stopScreencast');
 
 
 def test_real_chrome_returns_two_fresh_background_frames(local_site):
+    from selenium import webdriver
+    from selenium.webdriver.chrome.options import Options
+    from selenium.webdriver.chrome.service import Service
     from web_search_neo import browser_tools
-    sid = 'background-frame-test'
-    browser_tools.open_page(local_site.base_url, session_id=sid, headless=True, profile_mode='temporary')
+
+    # This fixture exposes a private, ephemeral CDP port to feed the real
+    # screencast events into the Node adapter. Owned sessions use a pipe.
+    options = Options()
+    options.add_argument('--headless=new')
+    options.add_argument('--remote-debugging-port=0')
+    cached = browser_tools._latest_cached_chromedriver()
+    driver = webdriver.Chrome(options=options, service=Service(
+        executable_path=str(cached) if cached else None, popen_kw=browser_tools._driver_popen_kwargs()
+    ))
     try:
-        driver = browser_tools._get_session(sid).driver
+        driver.get(local_site.base_url)
         address = driver.capabilities['goog:chromeOptions']['debuggerAddress']
         with urllib.request.urlopen(f'http://{address}/json/list', timeout=5) as response:
             targets = json.load(response)
@@ -94,4 +105,4 @@ try {
         result = subprocess.run(['node', '--input-type=module', '-e', script, target['webSocketDebuggerUrl']], capture_output=True, text=True, timeout=30)
         assert result.returncode == 0, result.stderr
     finally:
-        browser_tools.close_session(sid)
+        driver.quit()

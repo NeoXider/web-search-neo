@@ -30,7 +30,7 @@ class _Companion:
 
     def claim_tab(self, tab_id: int, timeout: float = 5.0) -> dict:
         if not self.available:
-            return {"status": "unavailable", "granted": True, "tab_id": tab_id}
+            return {"status": "unavailable", "granted": False, "tab_id": tab_id}
         if tab_id == self.refuse:
             return {
                 "status": "refused",
@@ -98,8 +98,10 @@ class _Tab:
             return "complete"
         return {"url": self.url, "title": "Agent tab"}
 
-    def execute_cdp_cmd(self, *_args: object, **_kwargs: object) -> dict:
+    def execute_cdp_cmd(self, method: str, params: dict, **_kwargs: object) -> dict:
         self.calls.append("execute_cdp_cmd")
+        if method == "Runtime.evaluate" and params.get("expression") == "document.readyState":
+            return {"result": {"value": "complete"}}
         return {}
 
 
@@ -248,14 +250,11 @@ def test_a_refused_claim_costs_the_other_agent_nothing(monkeypatch, companion):
         browser_tools.attach_current_tab(41, session_id="second")
 
 
-def test_a_daemon_that_cannot_answer_does_not_lock_us_out(monkeypatch, companion):
-    """No daemon means nobody is guarding the browser, not that it is busy."""
+def test_attach_refuses_when_the_daemon_cannot_confirm_ownership(monkeypatch, companion):
     companion.available = False
-    monkeypatch.setattr(browser_tools, "create_driver", lambda *a, **k: _Tab(41))
-
-    result = browser_tools.attach_current_tab(41, session_id="lonely")
-
-    assert result["success"] is True
+    monkeypatch.setattr(browser_tools, "create_driver", lambda *a, **k: pytest.fail("tab was unclaimed"))
+    with pytest.raises(RuntimeError):
+        browser_tools.attach_current_tab(41, session_id="lonely")
     assert companion.claimed == []
 
 
@@ -268,48 +267,24 @@ def test_a_tab_we_opened_is_claimed_too(monkeypatch, companion):
     assert companion.claimed == [7]
 
 
-def _scripted_tab_status(companion, initial):
-    """Give the fake bridge a request() that answers tabs.get / tabs.activate."""
-    state = {"activated": False}
-    activated: list[int] = []
+def test_attach_reports_a_discarded_tab_without_activating_it(companion):
+    from web_search_neo.chrome_bridge import ChromeBridgeError
+
+    calls = []
 
     def request(method, params=None, timeout=10.0):
-        if method == "tabs.get":
-            status = "complete" if state["activated"] else initial
-            return {"id": int(params["tabId"]), "status": status}
-        if method == "tabs.activate":
-            state["activated"] = True
-            activated.append(int(params["tabId"]))
-            return {}
-        raise AssertionError("unexpected bridge call " + str(method))
+        calls.append(method)
+        assert method == "tabs.get"
+        return {"id": params["tabId"], "discarded": True, "status": "complete"}
 
     companion.request = request
-    return activated
+    with pytest.raises(ChromeBridgeError, match="discarded"):
+        browser_tools.attach_current_tab(41, session_id="discarded")
+    assert calls == ["tabs.get"]
+    assert companion.claimed == companion.released == [41]
 
 
-def test_attach_restores_a_discarded_tab_before_claiming(monkeypatch, companion):
-    """A discarded tab has no renderer; the attach used to hang ~25 s on it."""
-    _scripted_tab_status(companion, "unloaded")
-    monkeypatch.setattr(browser_tools, "create_driver", lambda *a, **k: _Tab(41))
-
-    result = browser_tools.attach_current_tab(41, session_id="restored")
-
-    assert result["success"] is True
-    assert result["restored_tab"] is True
-    assert result["tab_status_before"] == "unloaded"
-
-
-def test_attach_a_live_tab_is_not_touched_by_the_restore(monkeypatch, companion):
-    _scripted_tab_status(companion, "complete")
-    monkeypatch.setattr(browser_tools, "create_driver", lambda *a, **k: _Tab(41))
-
-    result = browser_tools.attach_current_tab(41, session_id="live")
-
-    assert result["success"] is True
-    assert "restored_tab" not in result
-
-
-def test_attach_a_gone_tab_fails_fast(monkeypatch, companion):
+def test_attach_a_gone_tab_fails_fast(companion):
     """No 25 s hang: a dead tab id is reported before Chrome is touched."""
     from web_search_neo.chrome_bridge import ChromeBridgeError
 
@@ -317,14 +292,10 @@ def test_attach_a_gone_tab_fails_fast(monkeypatch, companion):
         raise ChromeBridgeError("No tab with given id 41")
 
     companion.request = request
-    monkeypatch.setattr(
-        browser_tools, "create_driver", lambda *a, **k: pytest.fail("must not reach Chrome")
-    )
-
-    with pytest.raises(ValueError) as failure:
+    with pytest.raises(ChromeBridgeError) as failure:
         browser_tools.attach_current_tab(41, session_id="gone")
 
-    assert "no longer exists" in str(failure.value)
+    assert "No tab with given id 41" in str(failure.value)
 
 
 def test_the_run_the_claim_was_granted_in_is_the_one_recorded(monkeypatch, companion):

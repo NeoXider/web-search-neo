@@ -175,29 +175,11 @@ def test_closing_the_session_closes_its_tabs_and_leaves_no_process(local_site):
     assert not _wait_dead(family), "a chromedriver/Chrome process of the closed session is still running"
 
 
-def test_an_attached_browser_loses_only_the_tabs_its_pages_opened(local_site):
-    owner = _open(local_site, "tabs-owner")
+def test_another_agent_cannot_attach_to_an_owned_browser(local_site):
+    owner = _open(local_site, "tabs-owner", persist=False)
     assert owner["profile_mode"] == "temporary"
     host = browser_tools._sessions["tabs-owner"]
-    address = (host.driver.capabilities.get("goog:chromeOptions") or {}).get("debuggerAddress")
-    try:
-        attached = _run({"action": "open", "url": f"{local_site.base_url}/fixtures/tabs/opener.html",
-                         "session_id": "tabs-guest", "profile_mode": "attach",
-                         "debugger_address": address.replace("localhost", "127.0.0.1")})[0]
-    except WebDriverException as exc:  # pragma: no cover - environment dependent
-        pytest.skip(f"attach is unavailable: {exc}")
-    assert attached["success"], attached.get("error")
-    clicked = _one({"action": "click", "selector": "#blank-link", "session_id": "tabs-guest"})
-    [tab] = clicked["new_tabs"]
-    refused = _run({"action": "tabs", "op": "close", "index": 0, "session_id": "tabs-guest"})[0]
-    assert refused["success"] is False and "attached browser" in refused["error"]
-    assert tab["handle"] in host.driver.window_handles
-    _one({"action": "close", "session_id": "tabs-guest"})
-    deadline = time.monotonic() + 5
-    while tab["handle"] in host.driver.window_handles and time.monotonic() < deadline:
-        time.sleep(0.1)
-    assert tab["handle"] not in host.driver.window_handles, "the tab the guest's page opened is closed"
-    assert len(host.driver.window_handles) == 1, "the host browser and its own window stay"
+    assert "debuggerAddress" not in host.driver.capabilities.get("goog:chromeOptions", {})
 
 
 def test_current_chrome_sessions_are_refused_by_name_and_never_observed():

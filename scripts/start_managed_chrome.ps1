@@ -6,7 +6,7 @@ param(
     [int]$Port = 9222,
 
     [ValidateSet('visible', 'headless')]
-    [string]$WindowMode = 'visible',
+    [string]$WindowMode = 'headless',
 
     [string]$StartUrl = 'about:blank'
 )
@@ -62,7 +62,7 @@ Write-Output "Managed Chrome started with profile '$ProfileId'."
 Write-Output "DevTools address: 127.0.0.1:$Port"
 Write-Output "Window mode: $WindowMode"
 if ($WindowMode -eq 'visible') {
-    Write-Output 'Log in manually, keep this Chrome open, then use profile_mode=attach.'
+    Write-Output 'Visible Chrome is for manual use. Run with -WindowMode headless for profile_mode=attach.'
 } else {
     Write-Output 'The managed Chrome is running without a visible window; use profile_mode=attach.'
 }

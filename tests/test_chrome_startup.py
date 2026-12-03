@@ -209,9 +209,11 @@ def test_open_only_launches_chrome_on_explicit_opt_in(monkeypatch):
     outcome = asyncio.run(main.web_action([action]))
     assert not outcome["success"] and "Chrome is closed" in json.dumps(outcome)
     assert launched == []
+    outcome = asyncio.run(main.web_action([{**action, "auto_launch": True}]))
+    assert not outcome["success"] and "fake launch failed" in json.dumps(outcome)
     outcome = asyncio.run(main.web_action([{**action, "auto_launch": True, "window_mode": "minimized"}]))
     assert not outcome["success"] and "fake launch failed" in json.dumps(outcome)
-    assert launched == [("minimized", 30)]
+    assert launched == [("hidden", 30), ("minimized", 30)]
 
 
 def test_attach_override_reaches_worker_and_does_not_leak(monkeypatch):

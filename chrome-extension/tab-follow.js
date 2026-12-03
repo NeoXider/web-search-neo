@@ -5,8 +5,8 @@
 // it was driving sat right there. The follower keeps exactly that record - and
 // nothing looser: a tab the lost one opened, or one on the same URL, is not a
 // replacement and is never followed, because this is the user's own browser.
-// Commands addressed to a replaced tab reach its successor, the answer says so
-// (tab_followed), and the server can ask `tabs.resolve` who took over.
+// The worker refuses commands addressed to a replaced tab. The server asks
+// `tabs.resolve` for the successor and claims it before sending another command.
 const REPLACED_KEY = "wsn_replaced_tabs";
 const LIMIT = 200;
 

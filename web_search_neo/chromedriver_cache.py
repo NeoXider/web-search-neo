@@ -9,19 +9,22 @@ from http.client import HTTPConnection
 from pathlib import Path
 
 
+def debugger_version(debugger_address: str) -> dict:
+    host, port = debugger_address.rsplit(":", 1)
+    connection = HTTPConnection(host, int(port), timeout=2)
+    try:
+        connection.request("GET", "/json/version")
+        return json.loads(connection.getresponse().read())
+    finally:
+        connection.close()
+
+
 def cached_for_debugger(debugger_address: str | None) -> Path | None:
     """Select a cached driver with the same Chrome major for reliable attach startup."""
     if not debugger_address:
         return None
     try:
-        host, port = debugger_address.rsplit(":", 1)
-        connection = HTTPConnection(host, int(port), timeout=2)
-        try:
-            connection.request("GET", "/json/version")
-            response = connection.getresponse()
-            browser = str(json.loads(response.read()).get("Browser", ""))
-        finally:
-            connection.close()
+        browser = str(debugger_version(debugger_address).get("Browser", ""))
         match = re.search(r"Chrome/([0-9]+)", browser)
         if not match:
             return None

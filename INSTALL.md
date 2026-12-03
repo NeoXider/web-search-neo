@@ -2,7 +2,7 @@
 
 This guide installs the MCP server from source and connects it to LM Studio or another stdio-compatible MCP client.
 
-It describes version 1.32.0. The Python package, the server, and the bundled Chrome
+It describes version 1.33.0. The Python package, the server, and the bundled Chrome
 companion carry that same version, and the bridge only accepts a companion that speaks the
 current handshake (bridge protocol 2, since 1.15.0) — see [Updating](#updating) if an older one is already
 installed.
@@ -189,7 +189,7 @@ delivery for as long as it is attached to them.
 
 Ordinary `open`, `attach_tab`, navigation, keyboard input, and screenshots never request
 OS/browser foreground focus and never minimize, maximize, restore, or resize a window. The
-only foreground opt-in is `web_action` with `{"action":"show","session_id":"..."}`;
+only foreground opt-in is `web_action` with `{"action":"show","session_id":"...","foreground":true}`;
 use it only when the user explicitly asks to see the controlled tab.
 
 Start/restart the MCP first, then ask it for setup state:
@@ -242,7 +242,7 @@ Earlier revisions tried to perform those clicks for you through Windows UI Autom
 code is gone. It depended on the interface language, on which window happened to have focus,
 and on a folder picker that the automation backend does not even enumerate.
 
-The bundled companion is version 1.32.0 and declares six permissions: `alarms`, `debugger`,
+The bundled companion is version 1.33.0 and declares six permissions: `alarms`, `debugger`,
 `notifications`, `storage`, `tabs`, and `tabGroups`. There are no content scripts and no `host_permissions`;
 page access comes from `debugger`, which attaches the Chrome DevTools Protocol to the tabs
 the agent drives. `alarms` exists because Chrome suspends an idle MV3 service worker after
@@ -293,16 +293,15 @@ companion points to `setup_current_chrome` and lists the configured bridge port
 `companion_unresponsive` and provides reload guidance.
 
 ```json
-{"actions":[{"action":"launch_chrome","window_mode":"normal","wait_seconds":30}]}
+{"actions":[{"action":"launch_chrome","wait_seconds":30}]}
 ```
 
-Chrome uses its normal startup profile. An existing process is reused without
-opening another window. Windows supports `window_mode:"minimized"`. The
-standalone action also accepts `window_mode:"hidden"` to request
-`--no-startup-window`. The companion may fail to stay running, and a connected
-companion with `normal_windows:0` still needs a normal window to drive tabs.
-For startup and navigation in one call, use `profile_mode:"current", auto_launch:true`
-on `open` with normal or Windows minimized startup.
+Chrome uses its usual profile and starts hidden by default. An existing process
+is reused without opening another window. With `normal_windows:0`, the user
+needs to open a normal window before a current-Chrome session can open a tab.
+Windows also supports `window_mode:"minimized"` with `launch_chrome` or
+`open` with `profile_mode:"current", auto_launch:true`. Use normal startup
+only when the user requests a visible launch.
 
 For the separate CLI daemon, run
 `python scripts/mcp_cli.py serve --port 47811 --idle-timeout 0` to disable idle
@@ -464,15 +463,15 @@ Use `profile_mode="persistent"` and a stable `profile_id`. It is headless by def
 }
 ```
 
-### Attach to an open authorized Chrome
+### Attach to a dedicated headless Chrome
 
 On Windows, start the included managed Chrome launcher:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\start_managed_chrome.ps1 -ProfileId authorized -Port 9222 -WindowMode visible
+powershell -ExecutionPolicy Bypass -File scripts\start_managed_chrome.ps1 -ProfileId authorized -Port 9222
 ```
 
-Log in manually, leave that Chrome window open, and attach:
+Attach to that running browser:
 
 ```json
 {
@@ -480,7 +479,6 @@ Log in manually, leave that Chrome window open, and attach:
     "action": "open",
     "url": "https://example.com",
     "session_id": "attached-work",
-    "headless": false,
     "profile_mode": "attach",
     "debugger_address": "127.0.0.1:9222"
   }]
@@ -489,13 +487,7 @@ Log in manually, leave that Chrome window open, and attach:
 
 MCP detaches without closing the managed Chrome. The next attach reuses the same browser state.
 
-Visible mode is the attach launcher default. To run the same managed profile without a visible window, use a different free port and `-WindowMode headless`:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\start_managed_chrome.ps1 -ProfileId automation -Port 9223 -WindowMode headless
-```
-
-All newly created MCP-owned `temporary` and `persistent` sessions are headless when `headless` is omitted. Set `headless=false` only for an intentionally visible session. For `attach`, the launcher's `-WindowMode` controls the already-running Chrome; attach cannot change its visibility afterward.
+Each DevTools endpoint is reserved to one MCP session at a time. Use the companion to drive visible Chrome.
 
 Use `profile_mode="auto"` to prefer the current Chrome but fall back to a separate
 headless temporary session. `current` itself does not fall back silently.
@@ -787,7 +779,7 @@ or when `setup_current_chrome` answered `self_update: "unsupported"` or `"timeou
    very directory **Load unpacked** points at, then reload the extension. Restarting the
    daemon does not help and never did after the daemon learned to re-read the token file:
    it already fetches the current secret from disk before calling anything a mismatch.
-3. Check the card's version. It must read 1.32.0 once the reload has taken. A build older
+3. Check the card's version. It must read 1.33.0 once the reload has taken. A build older
    than 1.15.0 speaks bridge protocol 1 and is refused with `Expected Web Search Neo bridge
    protocol 2; update and reload the companion`; a newer one that is merely behind still
    connects, but Chrome only picks up the new manifest on reload.

@@ -37,7 +37,7 @@ from typing import Any
 import uuid
 
 from web_search_neo import bridge_auth, node_link
-from web_search_neo.bridge_claims import claim_is_own, js_number_tab_id, reload_refusal
+from web_search_neo.bridge_claims import check_tab_claim, claim_is_own, js_number_tab_id, same_agent
 from web_search_neo.bridge_handshake import SOCKET_LOGGER, TOKEN_MISMATCH_REASON, answer_plain_http, authenticate_peer  # noqa: F401
 from web_search_neo.bridge_outbox import Outbox
 from web_search_neo.process_probe import process_alive
@@ -53,8 +53,6 @@ EXTENSION_ORIGIN = f"chrome-extension://{CHROME_EXTENSION_ID}"
 # tighter so a local flood cannot starve the companion of a slot.
 MAX_CONNECTIONS = 64
 MAX_PENDING_HANDSHAKES = 16
-# Commands on a tab another agent holds are refused, except harmless reads.
-CLAIM_EXEMPT_METHODS = frozenset({"tabs.get"})
 MAX_FRAME_BYTES = 64 * 1024 * 1024
 # The companion mints one of these per browser run and sends it in its hello.
 # Because this process now outlives Chrome, it is the only thing that tells a
@@ -219,6 +217,8 @@ class _Route:
     client: _Client
     client_id: Any
     extension: Any
+    method: str = ""
+    tab_id: int | None = None
 
 
 @dataclass
@@ -615,7 +615,7 @@ class BridgeDaemon:
             )
 
     def _claim_tab(
-        self, client: _Client, raw_tab_id: Any, raw_run: Any = None
+        self, client: _Client, raw_tab_id: Any, raw_run: Any = None, *, created: bool = False
     ) -> dict[str, Any]:
         """Hand one tab to one client, or say who already has it.
 
@@ -632,6 +632,8 @@ class BridgeDaemon:
         asserted = raw_run if isinstance(raw_run, str) and raw_run else None
         with self._lock:
             run = self._browser_run
+            if created and client not in self._clients:
+                return {"granted": False, "reason": "The client that created the tab disconnected."}
             if asserted is not None and run is not None and asserted != run:
                 # The claim is about a browser that is over. Its tab 41 and this
                 # browser's tab 41 are different tabs, so honouring it would hand
@@ -655,6 +657,10 @@ class BridgeDaemon:
                     ),
                 }
             held = self._claims.get(tab_id)
+            if any(route.tab_id == tab_id and route.extension is self._extension
+                   and not same_agent(route.client, client) for route in self._routes.values()):
+                return {"granted": False, "tab_id": tab_id, "browser_run": run,
+                        "reason": f"Another agent still has a command in flight on Chrome tab {tab_id}."}
             # Re-claiming a tab you already hold is how a caller renews its grip
             # after a reconnect, and must never be mistaken for a conflict.
             if held is not None and claim_is_own(held.client, client, self._clients):
@@ -871,7 +877,9 @@ class BridgeDaemon:
         """Send one companion answer back to the client that asked for it."""
         relay_id = str(message.get("id", ""))
         with self._lock:
-            route = self._routes.pop(relay_id, None)
+            route = self._routes.get(relay_id)
+            if route is not None and route.extension is websocket:
+                self._routes.pop(relay_id)
         if route is None:
             LOGGER.warning("Dropped a late bridge result for id %s", relay_id)
             return
@@ -883,8 +891,15 @@ class BridgeDaemon:
         answer: dict[str, Any] = {"type": "result", "id": route.client_id}
         if message.get("error"):
             answer["error"] = message.get("error")
-        else:  # tab_followed: the companion redirected a command to a replacing tab
-            answer.update(result=message.get("result"), **({"tab_followed": message["tab_followed"]} if isinstance(message.get("tab_followed"), dict) else {}))
+        else:
+            result = message.get("result")
+            if route.method == "tabs.create" and isinstance(result, dict):
+                claim = self._claim_tab(route.client, result.get("id"), created=True)
+                if not claim["granted"]:
+                    route.client.send_quietly({**answer, "error": claim["reason"]})
+                    return
+                result = {**result, BROWSER_RUN_KEY: claim["browser_run"]}
+            answer["result"] = result
         route.client.send_quietly(answer)
 
     def _serve_client(self, websocket: Any, hello: dict[str, Any], token: str) -> None:
@@ -952,7 +967,8 @@ class BridgeDaemon:
             client.outbox.close()
             with self._lock:
                 self._clients.discard(client)
-                stale = [key for key, route in self._routes.items() if route.client is client]
+                # Chrome may still be executing a tab command after the client disconnects.
+                stale = [key for key, route in self._routes.items() if route.client is client and route.tab_id is None]
                 for key in stale:
                     self._routes.pop(key, None)
                 released = self._drop_claims_of(client)
@@ -978,23 +994,30 @@ class BridgeDaemon:
             )
             return
         params = message.get("params") or {}
-        holder, refusal = self._claim_check(client, method, params)
+        if not isinstance(params, dict):
+            client.send_quietly({"type": "result", "id": client_id, "error": "Bridge params must be an object"})
+            return
+        if method in {"tabs.create", "tabs.navigate"}:
+            params["active"] = False  # safe even with an older companion
+        # Reserve a checked target until Chrome answers so another agent cannot
+        # claim it in the gap between a release/disconnect and a late mutation.
+        relay_id = uuid.uuid4().hex
+        with self._lock:
+            holder, refusal = self._claim_check(client, method, params)
+            extension = self._extension
+            tab_id = None if method in {"tabs.get", "tabs.resolve", "tabs.list", "tabs.create"} else params.get("tabId")
+            if refusal is None and (method == "tabs.create" or tab_id is not None):
+                if compare_versions(self._browser_info.get("extension_version"), "1.33.0") not in {0, 1}:
+                    refusal = "Reload the Chrome companion to version 1.33.0 or newer before driving tabs."
+            if refusal is None and extension is not None:
+                self._routes[relay_id] = _Route(client, client_id, extension, method, tab_id)
         if refusal is not None:
             client.send_quietly({"type": "result", "id": client_id, "error": refusal})
             return
-        with self._lock:
-            extension = self._extension
         if extension is None:
             client.send_quietly({"type": "result", "id": client_id,
                                  "error": "Chrome companion extension is not connected"})
             return
-        # The companion sees one id space, so ids from different clients — which
-        # may well collide — are replaced by one the daemon mints and maps back.
-        relay_id = uuid.uuid4().hex
-        with self._lock:
-            self._routes[relay_id] = _Route(
-                client=client, client_id=client_id, extension=extension
-            )
         payload = json.dumps(
             {
                 "type": "command",
@@ -1020,40 +1043,9 @@ class BridgeDaemon:
                 }
             )
 
-    def _claim_check(
-        self, client: _Client, method: str, params: Any
-    ) -> tuple[str | None, str | None]:
-        """``(holder label, refusal)`` for the tab a command targets.
-
-        A command on a tab that a different, still connected client holds is
-        refused, except for harmless reads (``CLAIM_EXEMPT_METHODS``). The tab id
-        is read as the companion's ``Number()`` reads it and rewritten to that
-        int; a claim of this client's own superseded connection moves to it.
-        """
-        if method == "runtime.reload":  # it would detach every agent's tabs
-            return None, reload_refusal(self._claims, params)
-        if not isinstance(params, dict):
-            return None, None
-        tab_id, bad = js_number_tab_id(params.get("tabId"))
-        if bad is not None or tab_id is None:
-            return None, bad
-        params["tabId"] = tab_id
+    def _claim_check(self, client: _Client, method: str, params: dict) -> tuple[str | None, str | None]:
         with self._lock:
-            held = self._claims.get(tab_id)
-            if held is None:
-                return None, None
-            foreign = not claim_is_own(held.client, client, self._clients)
-            if not foreign:
-                held.client = client
-            owner, seconds = held.client.label, held.held_seconds()
-        if not foreign or method in CLAIM_EXEMPT_METHODS:
-            return owner, None
-        LOGGER.info("Refused %s's %s on tab %s, held by %s", client.label, method, tab_id, owner)
-        return owner, (
-            f"Chrome tab {tab_id} is claimed by another agent on this machine ({owner}, "
-            f"for {seconds:.0f}s), so {method} was not sent to it. Use a different tab, "
-            "or stop that agent first."
-        )
+            return check_tab_claim(self._claims, self._clients, client, method, params)
 
     def _answer_control(self, client: _Client, message: dict[str, Any]) -> None:
         method = message.get("method")

@@ -14,6 +14,9 @@ from typing import Any
 LOGGER = logging.getLogger("web_search_neo.bridge.claims")
 _DECIMAL = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
 _PREFIXED = re.compile(r"0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+")
+_TAB_INVENTORY = frozenset({"tabs.get", "tabs.resolve"})
+_TAB_COMMAND_PREFIXES = ("tabs.", "capture.", "cdp.", "console.", "debugger.", "events.",
+                         "frames.", "mock.", "network.")
 
 
 def js_number_tab_id(raw: Any) -> tuple[int | None, str | None]:
@@ -75,6 +78,41 @@ def claim_is_own(holder: Any, requester: Any, live_clients: Any) -> bool:
     if holder is requester:
         return True
     return holder not in live_clients or same_agent(holder, requester)
+
+
+def check_tab_claim(
+    claims: dict[int, Any], clients: Any, client: Any, method: str, params: dict
+) -> tuple[str | None, str | None]:
+    """Return the holder label and any refusal while the daemon holds its lock."""
+    if method == "runtime.reload":
+        return None, reload_refusal(claims, params)
+    if method == "tabs.activate":
+        return None, "Use show with foreground: true to show an owned tab."
+    if method == "cdp.send" and params.get("method") == "Page.bringToFront" and params.get("foreground") is not True:
+        return None, "Page.bringToFront requires foreground: true."
+    if method in {"tabs.create", "tabs.list"} or not method.startswith(_TAB_COMMAND_PREFIXES):
+        return None, None
+    tab_id, bad = js_number_tab_id(params.get("tabId"))
+    if bad is not None or tab_id is None:
+        return None, bad or f"{method} requires a tabId."
+    params["tabId"] = tab_id
+    held = claims.get(tab_id)
+    if held is None:
+        if method in _TAB_INVENTORY or method == "tabs.remove":
+            return None, None
+        return None, f"Chrome tab {tab_id} must be claimed by this agent before {method}."
+    if claim_is_own(held.client, client, clients):
+        held.client = client
+        return client.label, None
+    owner = held.client.label
+    if method in _TAB_INVENTORY:
+        return owner, None
+    LOGGER.info("Refused %s's %s on tab %s, held by %s", client.label, method, tab_id, owner)
+    return owner, (
+        f"Chrome tab {tab_id} is claimed by another agent on this machine ({owner}, "
+        f"for {held.held_seconds():.0f}s), so {method} was not sent to it. "
+        "Open a different tab or stop the other agent first."
+    )
 
 
 def held_tabs(claims: dict[int, Any]) -> str:

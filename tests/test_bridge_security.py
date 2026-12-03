@@ -72,7 +72,18 @@ def test_a_command_on_another_agents_tab_is_refused_with_the_owner_named() -> No
         owner = _raw_client(daemon.port, "a1" * 16, pid=111, name="alpha")
         intruder = _raw_client(daemon.port, "b2" * 16, pid=222)
         try:
-            assert _control(owner, "claim_tab", tab_id=41)["granted"] is True
+            with daemon._lock:
+                daemon._browser_info["extension_version"] = "1.32.0"
+            _command(owner, "old-worker", "tabs.create", {})
+            assert "Reload the Chrome companion" in _next_frame(owner, "result")["error"]
+            with daemon._lock:
+                daemon._browser_info["extension_version"] = "1.33.0"
+            _command(owner, "new", "tabs.create", {"active": True})
+            creation = companion.take_command()
+            assert creation["params"]["active"] is False
+            companion.answer(creation, {"id": 41})
+            assert _next_frame(owner, "result")["result"]["id"] == 41
+            assert _control(intruder, "claim_tab", tab_id=41)["granted"] is False
 
             _command(intruder, "steal", "cdp.send", {"tabId": 41, "method": "Input.insertText"})
             refused = _next_frame(intruder, "result")
@@ -83,7 +94,12 @@ def test_a_command_on_another_agents_tab_is_refused_with_the_owner_named() -> No
             _command(intruder, "steal2", "tabs.navigate", {"tabId": "41", "url": "about:blank"})
             assert "agent.py#111" in _next_frame(intruder, "result")["error"]
 
-            # Harmless metadata reads and unclaimed tabs still go through.
+            _command(intruder, "unclaimed", "cdp.send", {"tabId": 42, "method": "Input.dispatchKeyEvent"})
+            assert "must be claimed" in _next_frame(intruder, "result")["error"]
+            _command(owner, "no-opt-in", "cdp.send", {"tabId": 41, "method": "Page.bringToFront"})
+            assert "foreground: true" in _next_frame(owner, "result")["error"]
+
+            # Harmless metadata reads still go through.
             _command(intruder, "peek", "tabs.get", {"tabId": 41})
             peek = companion.take_command()
             assert peek["method"] == "tabs.get"
@@ -97,8 +113,10 @@ def test_a_command_on_another_agents_tab_is_refused_with_the_owner_named() -> No
             assert _next_frame(intruder, "result")["result"] == {"id": 42}
 
             # The owner itself is relayed, and the companion learns who it is.
-            _command(owner, "mine", "cdp.send", {"tabId": 41, "method": "Page.reload"})
+            key = {"tabId": 41, "method": "Input.dispatchKeyEvent", "params": {"type": "keyDown", "key": "a"}}
+            _command(owner, "mine", "cdp.send", key)
             relayed = companion.take_command()
+            assert relayed["params"] == key
             assert relayed["agent"] == {
                 "label": "agent.py#111",
                 "name": "alpha",
@@ -107,8 +125,11 @@ def test_a_command_on_another_agents_tab_is_refused_with_the_owner_named() -> No
                 "version": "9.9.9",
                 "claim_holder": "agent.py#111",
             }
+            assert _control(owner, "release_tab", tab_id=41)["released"] is True
+            assert "in flight" in _control(intruder, "claim_tab", tab_id=41)["reason"]
             companion.answer(relayed, "ok")
             assert _next_frame(owner, "result")["result"] == "ok"
+            assert _control(intruder, "claim_tab", tab_id=41)["granted"] is True
         finally:
             for socket_ in (owner, intruder):
                 socket_.close()

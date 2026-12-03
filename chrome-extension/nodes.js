@@ -141,7 +141,6 @@ export function createNodeRelay(liveSocket) {
     if (!String(noticeId).startsWith(PAIR_NOTICE)) return;
     decide(String(noticeId).slice(PAIR_NOTICE.length), index === 0).catch(error => {
       console.warn("companion: pairing answer failed", error);
-      chrome.action?.openPopup?.().catch(() => {});
     });
   });
   chrome.notifications?.onClicked?.addListener(noticeId => {

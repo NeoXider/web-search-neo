@@ -131,14 +131,17 @@ export async function sweep(now = Date.now()) {
 }
 
 // Auto-close: a tab an agent opened and has not used for the set time is closed -
-// unless the person is looking at it right now, pinned it, or it is playing sound.
+// unless it is selected, pinned, audible, or a debugger is driving it.
 async function closeIdleTabs(now) {
   if (!autoClose.enabled || !chrome.tabs?.remove) return;
-  for (const tabId of dueForClose(activity, now, staleMs())) {
+  const due = dueForClose(activity, now, staleMs());
+  if (!due.length) return;
+  const attached = new Set((await chrome.debugger.getTargets())
+    .filter(target => target.attached).map(target => target.tabId));
+  for (const tabId of due) {
     try {
       const tab = await chrome.tabs.get(tabId);
-      const watched = tab.active && (await chrome.windows.get(tab.windowId)).focused;
-      if (watched || tab.pinned || tab.audible) continue;
+      if (tab.active || tab.pinned || tab.audible || attached.has(tabId)) continue;
       await chrome.tabs.remove(tabId);
     } catch (error) {
       // Already gone: the entry is dropped below either way.
@@ -179,6 +182,7 @@ export function noteAgentCommand(message, params, payload) {
   try {
     const now = Date.now();
     const agent = message?.agent && typeof message.agent === "object" ? message.agent : null;
+    if (agent?.claim_holder && agent.claim_holder !== agent.label) return;
     const extra = {method: message?.method, created: message?.method === "tabs.create"};
     let tabId = normalizeTabId(params?.tabId);
     if (tabId === null && message?.method === "tabs.create") tabId = normalizeTabId(payload?.result?.id);

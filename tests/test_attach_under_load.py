@@ -185,6 +185,7 @@ def test_a_blank_tab_is_returned_without_waiting_for_chrome_to_call_it_complete(
         + _TAB_WORLD
         + _VERIFIED_SOCKET
         + """
+        globalThis.__world.windows = [{id: 1, focused: true}];
         chrome.tabs.get = async tabId => ({
           id: tabId, windowId: 1, active: false, status: "loading", url: "about:blank", title: ""});
         const socket = await openSocket();

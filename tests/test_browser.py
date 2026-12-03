@@ -88,8 +88,8 @@ class _FakeShowDriver:
     def __init__(self):
         self.calls = []
 
-    def activate_tab(self):
-        self.calls.append(("activate_tab", {}))
+    def activate_tab(self, *, foreground=False):
+        self.calls.append(("activate_tab", {"foreground": foreground}))
         return {"activated": True}
 
     def execute_cdp_cmd(self, command, params, timeout=None):
@@ -897,10 +897,11 @@ def test_automatic_window_mode_is_background_safe_and_explicitly_overridable():
     assert browser_tools._resolve_headless("current", None) is False
     assert browser_tools._resolve_headless("temporary", None) is True
     assert browser_tools._resolve_headless("persistent", None) is True
-    assert browser_tools._resolve_headless("attach", None) is False
+    assert browser_tools._resolve_headless("attach", None) is True
     assert browser_tools._resolve_headless("temporary", False) is False
     assert browser_tools._resolve_headless("persistent", False) is False
-    assert browser_tools._resolve_headless("attach", False) is False
+    with pytest.raises(ValueError, match="requires a dedicated headless Chrome"):
+        browser_tools._resolve_headless("attach", False)
     assert browser_tools._resolve_headless("temporary", True) is True
     assert browser_tools._resolve_headless("persistent", True) is True
     assert browser_tools._resolve_headless("attach", True) is True
@@ -967,17 +968,25 @@ def test_show_is_the_explicit_foreground_path_for_current_and_selenium(monkeypat
         ),
     )
 
-    current_result = browser_tools.show_session("show-current")
-    selenium_result = browser_tools.show_session("show-selenium")
+    for session_id in ("show-current", "show-selenium"):
+        with pytest.raises(ValueError, match="foreground: true"):
+            browser_tools.show_session(session_id)
+    refused = asyncio.run(main.web_action([{
+        "action": "show", "session_id": "show-current", "foreground": "true",
+    }]))
+    assert refused["success"] is False
+    assert current.calls == selenium.calls == []
+    current_result = browser_tools.show_session("show-current", foreground=True)
+    selenium_result = browser_tools.show_session("show-selenium", foreground=True)
 
-    assert current.calls == [("activate_tab", {})]
+    assert current.calls == [("activate_tab", {"foreground": True})]
     assert selenium.calls == [("Page.bringToFront", {})]
     for result in (current_result, selenium_result):
         assert result["success"] is True
         assert result["focus_requested"] is True
         assert "interrupt" in result["warning"]
         assert "No minimize, maximize, restore, resize" in result["warning"]
-    assert current_result["focus_method"] == "tabs.activate"
+    assert current_result["focus_method"] == "Page.bringToFront"
     assert selenium_result["focus_method"] == "Page.bringToFront"
 
 

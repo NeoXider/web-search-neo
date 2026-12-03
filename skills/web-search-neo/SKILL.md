@@ -230,7 +230,7 @@ stay reachable, so local services work unchanged.
   it. Isolation does not guarantee an unlinkable network or hardware fingerprint.
   `headless=false` explicitly permits a visible MCP-owned window.
   `attach` uses a Chrome you started with a DevTools port and preserves its window mode.
-- No normal action should steal focus. `show` is the sole foreground opt-in; call it only
+- No normal action should steal focus. `show` requires `foreground: true`; call it only
   when the user explicitly asks to see the controlled tab. It never changes window state.
 
 ## Other computers

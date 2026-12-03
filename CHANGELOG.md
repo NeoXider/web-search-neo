@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.33.0
+
+- Open and navigate companion tabs in the background. Discarded tabs and missing Chrome windows return guidance without activating tabs. Chrome startup defaults to hidden.
+- Require `foreground: true` for the one-shot `show` handoff. Keyboard, pointer, touch and scripted input stay on the claimed target.
+- Claim new tabs before reporting them, require claims before driving tabs, and verify replacement and iframe targets. Use private DevTools pipes for owned browsers and exclusive headless endpoints for direct attach.
+
 ## 1.32.0
 
 - Current Chrome diagnoses a closed browser, a disconnected companion and a connected but unresponsive worker. `launch_chrome` and `open` with `auto_launch:true` can start the user's usual Chrome and wait for the companion. Windows can request minimized startup. Standalone hidden startup checks whether a normal window exists.

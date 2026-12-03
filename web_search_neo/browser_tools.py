@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import base64
+from contextlib import ExitStack
 from dataclasses import dataclass
 from http.client import HTTPConnection
 import json
@@ -48,6 +49,7 @@ from web_search_neo.chrome_bridge import (
     list_current_chrome_tabs,
 )
 from web_search_neo import companion_refresh as _companion_refresh
+from web_search_neo import managed_attach as _managed_attach
 from web_search_neo.chrome_availability import WindowMode, companion_health, ensure_browser
 from web_search_neo.chrome_availability import FORBID_CURRENT_ENV as _FORBID_CURRENT_ENV
 from web_search_neo.chrome_availability import current_profile_forbidden as _current_profile_forbidden
@@ -374,13 +376,9 @@ def _resolve_headless(profile_mode: str, headless: bool | None) -> bool:
         return False
     if mode not in {"temporary", "isolated", "persistent", "attach"}:
         raise ValueError("profile_mode must be 'temporary', 'isolated', 'persistent', 'attach', or 'current'")
-    if headless is None:
-        # An attached browser already has a window mode owned by its launcher;
-        # recording it as visible preserves that state without trying to change
-        # it. Browsers this server creates are headless by default so merely
-        # opening a page cannot take the user's OS focus.
-        return mode != "attach"
-    return bool(headless)
+    if mode == "attach" and headless is False:
+        raise ValueError("attach requires a dedicated headless Chrome.")
+    return headless is not False
 
 
 def _driver_popen_kwargs() -> dict[str, Any]:
@@ -426,6 +424,7 @@ def create_driver(
     options.set_capability("unhandledPromptBehavior", dict(_quiet_unload.UNHANDLED_PROMPT_BEHAVIOR))
     browser_user_agent = None
     if mode == "attach":
+        _resolve_headless(mode, headless)
         options.debugger_address = address
     else:
         if headless:
@@ -435,6 +434,7 @@ def create_driver(
         options.add_argument("--disable-background-timer-throttling")
         options.add_argument("--disable-backgrounding-occluded-windows")
         options.add_argument("--disable-renderer-backgrounding")
+        options.add_argument("--remote-debugging-pipe")
         options.add_argument("--disable-extensions")
         options.add_argument("--no-first-run")
         options.add_argument("--no-default-browser-check")
@@ -456,29 +456,34 @@ def create_driver(
                 "profile.default_content_setting_values.notifications": 2,
             },
         )
-    cached_driver = (
-        _cached_chromedriver_for_debugger(address)
-        if mode == "attach"
-        else _latest_cached_chromedriver()
-    )
-    service = Service(executable_path=str(cached_driver) if cached_driver else None,
-                      popen_kw=_driver_popen_kwargs())
-    try:
-        driver = webdriver.Chrome(service=service, options=options)
-    except Exception as exc:
-        if cached_driver is not None and owned_profile is None:
+    with ExitStack() as launch:
+        service_type = Service
+        attach_lease = None
+        if mode == "attach":
+            attach_lease = launch.enter_context(_managed_attach.lease(address))
+            service_type = _managed_attach.AttachedService
+        cached_driver = (
+            _cached_chromedriver_for_debugger(address) if mode == "attach" else _latest_cached_chromedriver()
+        )
+        service = service_type(executable_path=str(cached_driver) if cached_driver else None,
+                               popen_kw=_driver_popen_kwargs())
+        try:
+            driver = webdriver.Chrome(service=service, options=options)
+        except Exception as exc:
+            if cached_driver is None or owned_profile is not None:
+                _browser_available = False
+                _browser_error = _describe_browser_failure(exc)
+                raise WebDriverException(_browser_error) from exc
+            service = service_type(popen_kw=_driver_popen_kwargs())
             try:
-                driver = webdriver.Chrome(service=Service(popen_kw=_driver_popen_kwargs()), options=options)
+                driver = webdriver.Chrome(service=service, options=options)
             except Exception as retry_exc:
                 _browser_available = False
-                # Report the retry, not the stale cached-driver attempt: the
-                # caller was previously shown an error it had not just hit.
                 _browser_error = _describe_browser_failure(retry_exc)
                 raise WebDriverException(_browser_error) from retry_exc
-        else:
-            _browser_available = False
-            _browser_error = _describe_browser_failure(exc)
-            raise WebDriverException(_browser_error) from exc
+        if attach_lease is not None:
+            service.tab_lease = attach_lease
+            launch.pop_all()
     _owned_parking.publish_driver(owned_profile, driver)
     if mode != "attach" and headless and not browser_user_agent:
         try:
@@ -508,21 +513,13 @@ def _claim_tab(tab_id: int) -> dict[str, Any]:
     agents claiming the same tab each believe they own it, and the second
     debugger attach or the first close takes the other's page out from under it.
 
-    An ``unavailable`` answer - no daemon, an older one, a link that just dropped
-    - is not a refusal. A browser nobody is guarding is still perfectly usable,
-    and failing closed here would turn a missing daemon into a permanently busy
-    tab.
+    If the daemon cannot confirm the claim, leave the tab alone.
     """
     try:
         answer = dict(get_chrome_bridge().claim_tab(int(tab_id)) or {})
     except Exception as exc:
-        logger.debug("Could not ask the daemon about tab %s: %s", tab_id, exc)
-        return {"status": "unavailable"}
-    if str(answer.get("status") or "") == "refused":
-    # The tab is busy: the refusal names the holder, and the guidance keeps a
-    # second agent from queueing behind it. Read-only observation needs the
-    # driving session, which this caller does not own - so the way to look is
-    # a tab of one's own, not this one.
+        raise RuntimeError(f"Could not confirm ownership of Chrome tab {tab_id}: {exc}") from exc
+    if answer.get("granted") is not True:
         raise RuntimeError(
             (str(answer.get("reason") or "")
              or f"Chrome tab {tab_id} is already being driven by another agent.")
@@ -1951,7 +1948,7 @@ def open_page(
     owned_profile: dict[str, Any] | None = None,
     keep_beforeunload: bool | None = None,
     auto_launch: bool = False,
-    window_mode: WindowMode = "normal",
+    window_mode: WindowMode = "hidden",
 ) -> dict[str, Any]:
     """Open a URL in a reusable rendered browser session.
 
@@ -1982,8 +1979,8 @@ def open_page(
     width, height = _bounded_size(width, height)
     launch = None
     if auto_launch:
-        if profile_mode != "current" or window_mode == "hidden":
-            raise ValueError("auto_launch needs profile_mode=current and a normal or minimized window")
+        if profile_mode != "current":
+            raise ValueError("auto_launch needs profile_mode=current")
         _resolve_profile_mode(profile_mode, headless)
         if persist and (session_id == "default" or current_tab_id is not None):
             raise ValueError("persist=true needs a named current session and no current_tab_id")
@@ -2247,57 +2244,6 @@ def setup_current_chrome_companion(wait_seconds: float = 1.0) -> dict[str, Any]:
     return setup_current_chrome(wait_seconds)
 
 
-def _restore_unloaded_tab(tab_id: int) -> dict[str, Any]:
-    """Check a tab's live status via the companion and restore it if Chrome discarded it.
-
-    A discarded ("unloaded") tab has no renderer process: attaching a debugger to
-    it makes Chrome wait for a target that never comes on its own, so the claim
-    hangs ~25 s before failing. Activating the tab through the extension API is
-    what restores the renderer - after which the attach proceeds as usual. Returns
-    a note dict to merge into the answer; empty when there was nothing to do (no
-    companion connected, or the tab already reports live).
-    """
-    bridge = get_chrome_bridge()
-    if not getattr(bridge, "connected", False):
-        return {}  # no companion: fall back to the old behaviour and let attach surface it
-    try:
-        tab = bridge.request("tabs.get", {"tabId": int(tab_id)}, timeout=5.0) or {}
-    except Exception as exc:
-        if _is_stale_tab_error(exc):
-            raise ValueError(
-                f"Tab {tab_id} no longer exists in Chrome (closed, discarded and replaced,"
-                " or the browser restarted). List live tabs with web_info(topic='browser_tabs')"
-                f" and pick one of those. Original error: {type(exc).__name__}: {exc}"
-            ) from exc
-        return {}  # the companion cannot answer; fall back to the old behaviour
-    if not isinstance(tab, dict) or tab.get("status") != "unloaded":
-        return {}  # live (or unknown): attach as before
-    try:
-        bridge.request("tabs.activate", {"tabId": int(tab_id)}, timeout=10.0)
-    except Exception:
-        pass  # activation failed; proceed and let the attach surface the real error
-    deadline = time.monotonic() + 15.0
-    waited = 0.0
-    restored = False
-    while time.monotonic() < deadline:
-        time.sleep(0.5)
-        waited += 0.5
-        try:
-            tab = bridge.request("tabs.get", {"tabId": int(tab_id)}, timeout=5.0) or {}
-        except Exception:
-            break
-        if not isinstance(tab, dict):
-            break
-        if tab.get("status") == "complete":
-            restored = True
-            break
-    return {
-        "restored_tab": restored,
-        "tab_status_before": "unloaded",
-        "restore_wait_seconds": round(waited, 1),
-    }
-
-
 def attach_current_tab(
     tab_id: int,
     session_id: str = "default",
@@ -2330,12 +2276,9 @@ def attach_current_tab(
     with _sessions_lock:
         known = session_id in _sessions
     record = None if known else _parked_record(session_id)
-    # A tab Chrome has discarded hangs the attach for ~25 s; restore it first.
-    restore_note = _restore_unloaded_tab(tab_id)
     if record and record.get("tab_id") == int(tab_id):
         # This session's own parked tab: attaching it is continuing it.
-        answer = reattach_session(session_id)
-        return {**answer, **restore_note} if restore_note else answer
+        return reattach_session(session_id)
     # Otherwise an explicit attach supersedes a parked record under this name: its
     # tab is closed if it is provably the server's.
     retired = _retire_parked(session_id, record, explicit=True) if record else None
@@ -2368,7 +2311,6 @@ def attach_current_tab(
                 "success": True,
                 "keep_beforeunload": session.keep_beforeunload,
                 **({"retired_parked": retired} if retired else {}),
-                **restore_note,
                 "headless": False,
                 "window_mode": "visible",
                 "profile_mode": "current",
@@ -7753,32 +7695,24 @@ def save_screenshot(
     }
 
 
-def show_session(session_id: str = "default") -> dict[str, Any]:
-    """Explicitly put a session in front without changing its window state.
-
-    This is the sole browser-tools operation that may request foreground focus.
-    All ordinary automation remains background-safe; callers must opt into the
-    interruption by naming the ``show`` action.
-    """
+def show_session(session_id: str = "default", *, foreground: bool = False) -> dict[str, Any]:
+    """Request a one-shot foreground handoff at the user's request."""
+    if foreground is not True:
+        raise ValueError("show requires foreground: true and an explicit request from the user.")
     session = _get_session(session_id)
     with session.lock:
         driver = session.driver
         if session.profile_mode == "current":
-            # ChromeBridgeDriver.activate_tab is the audited bridge path that
-            # activates the tab and focuses its containing window. It does not
-            # request minimized/maximized/restored state.
-            driver.activate_tab()
-            focus_method = "tabs.activate"
+            driver.activate_tab(foreground=True)
         else:
             # CDP's page-level foreground request works for Selenium-owned and
             # debugger-attached browsers without a window-state mutation API.
             driver.execute_cdp_cmd("Page.bringToFront", {})
-            focus_method = "Page.bringToFront"
         return {
             **_page_summary(driver, session_id),
             "success": True,
             "focus_requested": True,
-            "focus_method": focus_method,
+            "focus_method": "Page.bringToFront",
             "warning": (
                 "Foreground focus was explicitly requested and may interrupt the user's "
                 "current browser or OS focus. No minimize, maximize, restore, resize, or "

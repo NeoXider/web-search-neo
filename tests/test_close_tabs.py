@@ -87,9 +87,10 @@ def test_pinned_tab_closes_when_asked_by_name(wired):
     assert [entry["tab_id"] for entry in result["closed"]] == [2]
 
 
-def test_another_agents_tab_is_refused(wired):
+@pytest.mark.parametrize("include_claimed", [False, True])
+def test_another_agents_tab_is_refused(wired, include_claimed):
     """Closing it would pull the page out from under a running session."""
-    result = chrome_bridge.close_current_chrome_tabs([3])
+    result = chrome_bridge.close_current_chrome_tabs([3], include_claimed=include_claimed)
     assert wired.removed == []
     assert "other.py#99" in result["skipped"][0]["reason"]
 

@@ -12,6 +12,7 @@ export function serializeTab(tab, groupsById = new Map()) {
     window_id: tab.windowId,
     index: tab.index,
     active: Boolean(tab.active),
+    discarded: Boolean(tab.discarded),
     pinned: Boolean(tab.pinned),
     audible: Boolean(tab.audible),
     status: tab.status || null,
@@ -37,10 +38,7 @@ export async function waitForTab(tabId, timeoutMs = 20000) {
   return chrome.tabs.get(tabId);
 }
 
-// Which window a new tab should open in. A tab meant to be seen goes where the
-// user is looking; a background tab does not, because the focused window is the
-// one they are working in and every tab we add there moves their tab strip under
-// their hands. In order of preference it joins the window that already holds our
+// A new background tab joins the window that already holds our
 // own group - agent tabs then cluster in one place the user can ignore or close
 // as a unit - then any other window, and only then the focused one.
 //
@@ -48,15 +46,12 @@ export async function waitForTab(tabId, timeoutMs = 20000) {
 // Viewport capture uses the background video path; legacy surface captures may
 // still stall when the window is not presented on screen.
 //
-// Returning null means "let Chrome choose", which happens only when the browser
-// has no normal window at all - it can outlive its last one - and Chrome then
-// makes a window that raises itself. That is the one case where a background tab
-// cannot help being seen, and there is no alternative: a tab needs a window.
-export async function windowForNewTab(group, active) {
+// A missing window is reported to the caller. Creating a tab without a
+// windowId in that case can cause Chrome to open and raise a new window.
+export async function windowForNewTab(group) {
   const windows = await chrome.windows.getAll({windowTypes: ["normal"]});
   if (!windows.length) return null;
   const focused = windows.find(window => window.focused) || windows[0];
-  if (active) return focused.id;
   const painted = window => window.state !== "minimized";
   if (group) {
     const groups = await chrome.tabGroups.query({});
@@ -77,19 +72,18 @@ export async function ensureGroupUnlocked(tabId, title) {
   if (!title) return null;
   const tab = await chrome.tabs.get(tabId);
   const groups = await chrome.tabGroups.query({windowId: tab.windowId});
-  let group = groups.find(item => item.title === title);
+  const group = groups.find(item => item.title === title);
   let groupId;
   if (group) {
     groupId = await chrome.tabs.group({groupId: group.id, tabIds: [tabId]});
   } else {
     groupId = await chrome.tabs.group({tabIds: [tabId]});
-    group = await chrome.tabGroups.update(groupId, {
+    await chrome.tabGroups.update(groupId, {
       title,
       color: "purple",
       collapsed: false,
     });
   }
-  if (group?.collapsed) await chrome.tabGroups.update(groupId, {collapsed: false});
   return groupId;
 }
 
