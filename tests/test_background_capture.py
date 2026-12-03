@@ -3,6 +3,8 @@ import json
 import urllib.request
 from pathlib import Path
 
+import pytest
+
 
 def test_background_frame_lifecycle_and_isolation():
     module = (Path(__file__).resolve().parents[1] / 'chrome-extension/background-capture.js').as_uri()
@@ -58,14 +60,14 @@ assert.equal(ack.calls.at(-1),'Page.stopScreencast');
     assert result.returncode == 0, result.stderr
 
 
-def test_real_chrome_returns_two_fresh_background_frames(local_site):
+@pytest.fixture
+def cdp_browser():
     from selenium import webdriver
     from selenium.webdriver.chrome.options import Options
     from selenium.webdriver.chrome.service import Service
     from web_search_neo import browser_tools
 
-    # This fixture exposes a private, ephemeral CDP port to feed the real
-    # screencast events into the Node adapter. Owned sessions use a pipe.
+    # Give the tests a private CDP endpoint on an isolated headless Chrome.
     options = Options()
     options.add_argument('--headless=new')
     options.add_argument('--remote-debugging-port=0')
@@ -74,13 +76,23 @@ def test_real_chrome_returns_two_fresh_background_frames(local_site):
         executable_path=str(cached) if cached else None, popen_kw=browser_tools._driver_popen_kwargs()
     ))
     try:
-        driver.get(local_site.base_url)
-        address = driver.capabilities['goog:chromeOptions']['debuggerAddress']
-        with urllib.request.urlopen(f'http://{address}/json/list', timeout=5) as response:
-            targets = json.load(response)
-        target = next(row for row in targets if row.get('type') == 'page' and row.get('url', '').startswith(local_site.base_url))
-        module = (Path(__file__).resolve().parents[1] / 'chrome-extension/background-capture.js').as_uri()
-        script = r'''
+        yield driver
+    finally:
+        driver.quit()
+
+
+def _cdp_targets(driver):
+    address = driver.capabilities['goog:chromeOptions']['debuggerAddress']
+    with urllib.request.urlopen(f'http://{address}/json/list', timeout=5) as response:
+        return json.load(response)
+
+
+def test_real_chrome_returns_two_fresh_background_frames(local_site, cdp_browser):
+    cdp_browser.get(local_site.base_url)
+    targets = _cdp_targets(cdp_browser)
+    target = next(row for row in targets if row.get('type') == 'page' and row.get('url', '').startswith(local_site.base_url))
+    module = (Path(__file__).resolve().parents[1] / 'chrome-extension/background-capture.js').as_uri()
+    script = r'''
 import assert from 'node:assert/strict';
 import {createBackgroundCapture} from '__MODULE__';
 const ws = new WebSocket(process.argv[1]), requests = new Map(); let seq=0;
@@ -102,7 +114,94 @@ try {
  assert.equal(listeners.size,0);
 } finally { ws.close(); }
 '''.replace('__MODULE__', module)
-        result = subprocess.run(['node', '--input-type=module', '-e', script, target['webSocketDebuggerUrl']], capture_output=True, text=True, timeout=30)
-        assert result.returncode == 0, result.stderr
-    finally:
-        driver.quit()
+    result = subprocess.run(['node', '--input-type=module', '-e', script, target['webSocketDebuggerUrl']], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+
+
+def test_chrome_delivers_tap_timed_hold_and_key_edges_to_an_inactive_tab(cdp_browser, monkeypatch):
+    from itertools import count
+
+    from websockets.sync.client import connect
+
+    from web_search_neo import browser_tools
+    from web_search_neo.chrome_bridge import ChromeBridgeDriver
+
+    record_keys = """
+        window.keyEvents = [];
+        for (const type of ["keydown", "keyup"]) {
+          window.addEventListener(type, event => {
+            keyEvents.push([event.type, event.code, event.isTrusted, performance.now()]);
+          });
+        }
+    """
+    cdp_browser.get("about:blank")
+    cdp_browser.execute_script(record_keys)
+    target_id = cdp_browser.execute_cdp_cmd(
+        "Target.createTarget", {"url": "about:blank", "background": True}
+    )["targetId"]
+    target = next(row for row in _cdp_targets(cdp_browser) if row["id"] == target_id)
+    tab_id = 71
+    session_id = "inactive-keys"
+    ids = count(1)
+
+    with connect(target["webSocketDebuggerUrl"]) as socket:
+        def cdp(method, params):
+            request_id = next(ids)
+            socket.send(json.dumps({"id": request_id, "method": method, "params": params}))
+            while True:
+                reply = json.loads(socket.recv(timeout=5))
+                if reply.get("id") == request_id:
+                    assert "error" not in reply, reply
+                    return reply.get("result")
+
+        def evaluate(expression):
+            return cdp("Runtime.evaluate", {"expression": expression, "returnByValue": True})["result"].get("value")
+
+        class TabBridge:
+            def request(self, method, params, timeout=None):
+                assert params["tabId"] == tab_id
+                if method == "tabs.get":
+                    return {"id": tab_id, "status": "complete"}
+                if method == "debugger.attach":
+                    return cdp("Emulation.setFocusEmulationEnabled", {"enabled": True})
+                if method == "events.subscribe":
+                    return {}
+                assert method == "cdp.send", method
+                assert params["method"] == "Input.dispatchKeyEvent", params
+                return cdp(params["method"], params["params"])
+
+        assert evaluate("document.visibilityState") == "hidden"
+        evaluate("document.body.innerHTML = '<canvas tabindex=0></canvas>'; " + record_keys)
+        bridge_driver = ChromeBridgeDriver(TabBridge(), tab_id=tab_id)
+        evaluate("document.querySelector('canvas').focus()")
+        monkeypatch.setitem(browser_tools._sessions, session_id, browser_tools.BrowserSession(
+            driver=bridge_driver, headless=True, profile_mode="current",
+        ))
+        try:
+            def keys(key_names, action="tap", hold_seconds=0):
+                return browser_tools.press_keys(key_names, session_id, action=action,
+                                                hold_seconds=hold_seconds, include_summary=False)
+
+            keys(["A"])
+            keys(["D"], hold_seconds=0.15)
+            assert keys(["W", "S"], action="hold")["held_keys"] == ["S", "W"]
+            pressed = evaluate("keyEvents")
+            assert keys(["W"], action="release")["held_keys"] == ["S"]
+            assert keys(["S"], action="release")["held_keys"] == []
+            events = evaluate("keyEvents")
+        finally:
+            browser_tools._sessions.pop(session_id, None)
+
+        assert [row[:3] for row in pressed] == [
+            ["keydown", "KeyA", True], ["keyup", "KeyA", True],
+            ["keydown", "KeyD", True], ["keyup", "KeyD", True],
+            ["keydown", "KeyW", True], ["keydown", "KeyS", True],
+        ]
+        assert [row[:3] for row in events[len(pressed):]] == [
+            ["keyup", "KeyW", True], ["keyup", "KeyS", True],
+        ]
+        assert events[3][3] - events[2][3] >= 120
+        cdp("Emulation.setFocusEmulationEnabled", {"enabled": False})
+        assert evaluate("document.visibilityState") == "hidden"
+
+    assert cdp_browser.execute_script("return [document.visibilityState, keyEvents]") == ["visible", []]

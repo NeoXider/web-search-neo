@@ -74,6 +74,7 @@ class StdioClient:
             text=True,
             encoding="utf-8",
             bufsize=1,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         self._next_id = 0
         try:
@@ -241,11 +242,13 @@ def _restrict_to_owner(path: Path) -> str | None:
     account = f"{domain}\\{user}" if domain else user
     try:
         result = subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", f"{account}:F"],
-                                capture_output=True, text=True, timeout=30,
+                                capture_output=True, encoding="oem", errors="replace", timeout=30,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError) as exc:
         return f"icacls could not run: {type(exc).__name__}: {exc}"
-    return None if result.returncode == 0 else (result.stderr or result.stdout).strip()
+    if result.returncode == 0:
+        return None
+    return (result.stderr or result.stdout).strip() or f"icacls exited with code {result.returncode}"
 
 
 TOKEN_REPLACE_ATTEMPTS = 3

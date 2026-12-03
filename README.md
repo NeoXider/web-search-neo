@@ -36,7 +36,7 @@ where another finds hits is tried last and named in `unreliable_engines`.
 
 ## Contents
 
-- [Quick start](#quick-start) · [Connect to LM Studio](#connect-to-lm-studio)
+- [Quick start](#quick-start) · [CLI agent guide](docs/AGENTS.md) · [Connect to LM Studio](#connect-to-lm-studio)
 - [**Examples**](#examples) — copy-paste calls for the eight things people do most
 - [**Check your own site**](#check-your-own-site) — `security_report`, `perf_report`, `har_export`, `test_run` · [the long version](docs/site-checks.md)
 - [Deep dives: playing games](docs/playing-games.md) · [complex forms](docs/complex-forms.md)
