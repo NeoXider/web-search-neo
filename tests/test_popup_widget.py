@@ -190,6 +190,16 @@ def test_the_shortcut_opens_the_panel_and_nothing_else() -> None:
     assert not re.search(r"^location\.(href|assign|replace)", POPUP_JS, re.M)
 
 
+def test_the_toolbar_click_opens_the_panel_not_the_worker() -> None:
+    # Registering action.onClicked suppresses the manifest popup in Chrome:
+    # the click is delivered to the worker for a reconnect and the panel never
+    # opens. The panel boot carries the retry-now signal instead.
+    worker = (EXTENSION_DIR / "service-worker.js").read_text(encoding="utf-8")
+    assert "action.onClicked.addListener" not in worker
+    assert 'type === "companion.connectNow"' in worker
+    assert 'send("companion.connectNow")' in POPUP_JS
+
+
 # --- versions ----------------------------------------------------------------
 
 
@@ -302,7 +312,8 @@ globalThis.chrome = {{
   runtime: {{
     sendMessage: async message => {{
       payloads.push(message);
-      if (payloads.length > 1) throw new Error("status socket closed");
+      if (message.type === "companion.connectNow") return STATUS;
+      if (payloads.filter(m => m.type === "companion.status").length > 1) throw new Error("status socket closed");
       return STATUS;
     }},
   }},

@@ -1281,8 +1281,11 @@ function startConnect() {
 // Nothing arrives over a socket that was never established, so the extension
 // cannot notice a server that has just started. These signals are the
 // substitute: the browser starting, this extension being installed or reloaded,
-// and a click on the toolbar icon, which is how someone who just launched the
-// MCP server says "try now". Each clears the streak, so the floor below is what
+// and the panel being opened, which is how someone who just launched the MCP
+// server says "try now" (the popup boot sends companion.connectNow; the toolbar
+// click itself belongs to the manifest popup, so no action.onClicked listener
+// may be registered here or Chrome delivers the click to this worker instead
+// of opening the panel). Each clears the streak, so the floor below is what
 // stops a signal that repeats, or two arriving together, from turning back into
 // a fixed short loop: inside the floor the pending retry is only pulled forward.
 function connectNow() {
@@ -1535,7 +1538,10 @@ chrome.runtime.onStartup.addListener(() => {
       .then(connectNow);
   });
 });
-chrome.action.onClicked.addListener(connectNow);
+// No chrome.action.onClicked listener: the manifest's default_popup owns the
+// toolbar click. Registering one suppresses the popup in Chrome (the click is
+// delivered here for a reconnect and the panel never opens); the popup itself
+// sends companion.connectNow on boot to keep the click-to-retry-now behaviour.
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   const type = message && typeof message === "object" ? message.type : "";
   let operation = null;
@@ -1543,6 +1549,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     operation = loadEnabled().then(() => connectionStatus());
   } else if (type === "companion.setEnabled") {
     operation = loadEnabled().then(() => setEnabled(message.enabled));
+  } else if (type === "companion.connectNow") {
+    operation = loadEnabled().then(() => { connectNow(); return connectionStatus(); });
   } else if (type === "companion.reconnect") {
     operation = loadEnabled().then(() => reconnectNow());
   } else if (type === "companion.releaseTabs") {

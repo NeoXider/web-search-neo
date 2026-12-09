@@ -675,6 +675,7 @@ function previewSend(type, extra = {}) {
     previewPresence = extra.presence !== false;
     return Promise.resolve(currentPreviewStatus());
   }
+  if (type === "companion.connectNow") return Promise.resolve(currentPreviewStatus());
   if (type === "companion.reconnect") return Promise.resolve(currentPreviewStatus());
   if (type === "companion.setPaused") {
     previewPaused = Boolean(extra.paused);
@@ -748,7 +749,9 @@ if (PREVIEW) {
   startPreview(String(PREVIEW));
 } else {
   // A real action popup without a preview query renders only the live
-  // service-worker state; nothing here is simulated.
-  refresh().then(checkRelease).then(refreshAgentTabs);
+  // service-worker state; nothing here is simulated. Opening the panel is the
+  // user's "try now" signal: ask the worker to connect at once (it no-ops when
+  // a socket already exists), then render.
+  send("companion.connectNow").catch(() => {}).then(() => refresh()).then(checkRelease).then(refreshAgentTabs);
   setInterval(() => refresh().then(refreshAgentTabs), 1000); // the documented one-second live refresh
 }

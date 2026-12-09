@@ -1286,24 +1286,30 @@ def test_a_restarted_worker_resumes_the_stored_wait_instead_of_attempting_at_onc
 
 
 @requires_node
-def test_the_toolbar_click_retries_at_once_but_two_clicks_are_not_two_attempts() -> None:
-    """The click is how a user says the server is up; it must not become a loop."""
+def test_the_panel_open_retries_at_once_but_two_opens_are_not_two_attempts() -> None:
+    """Opening the panel is how a user says the server is up; it must not become a loop.
+
+    The toolbar click itself belongs to the manifest popup (no action.onClicked
+    listener may swallow it), so the retry-now signal is companion.connectNow,
+    sent by the popup on boot.
+    """
     outcome = _node_worker_eval(
         _WORKER_READY
         + """
         await globalThis.__sleep(1600);
         globalThis.__resetSchedule();
-        globalThis.__fire("clicked");
-        await globalThis.__waitFor(() => globalThis.__sockets.length >= 1, "the socket the click asked for");
+        await globalThis.__message({type: "companion.connectNow"});
+        await globalThis.__waitFor(() => globalThis.__sockets.length >= 1, "the socket the panel open asked for");
         const after_one = globalThis.__sockets.length;
-        globalThis.__fire("clicked");
+        await globalThis.__message({type: "companion.connectNow"});
         const wait = globalThis.__scheduledWait();
+        globalThis.__fire("clicked");
         await globalThis.__sleep(50);
         return {after_one, after_two: globalThis.__sockets.length, wait};
         """
     )
-    assert outcome["after_one"] == 1, "the click should connect straight away"
-    assert outcome["after_two"] == 1, "a second click inside the floor must not attempt again"
+    assert outcome["after_one"] == 1, "opening the panel should connect straight away"
+    assert outcome["after_two"] == 1, "a second open inside the floor must not attempt again (nor may a clicked event)"
     assert 0 < outcome["wait"] <= 1500
 
 
