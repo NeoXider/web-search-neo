@@ -57,7 +57,11 @@ LEGACY_MAX_LINES = {
     # configurable. Came in with the rebase; the ratchet follows the file.
     # Lowered 2075 -> 2072 (1.30): the attach and the waiting live in bridge_attach.py
     # and bridge_patience.py.
-    "web_search_neo/chrome_bridge.py": 2050,
+    # Raised 2050 -> 2062 (2026-12-09): the companion driver stops a script that outlived its
+    # timeout (try/except around Runtime.evaluate in _evaluate and execute_cdp_cmd, a short
+    # _terminate_execution) and marks the tab frozen; the terminate request, the fresh-tab
+    # recovery and the timeout message live in frozen_tabs.py.
+    "web_search_neo/chrome_bridge.py": 2062,
     # Raised 1734 -> 1738 (2026-10-13) for the popup Update button's message: it
     # reuses the reload command the daemon already had, so this is one branch.
     # Raised 1738 -> 1741 (2026-10-21) for the popup's Computers tab and Take over: one
@@ -71,7 +75,10 @@ LEGACY_MAX_LINES = {
     # where it runs once per tab however many commands ask at once.
     # Lowered 1689 -> 1624 (1.31.1): the tab and tab-group helpers moved to tab-groups.js, which
     # paid for the beforeunload wiring (quiet-unload.js holds the logic).
-    "chrome-extension/service-worker.js": 1592,
+    # Raised 1592 -> 1603 (2026-12-09): 1600 already since the toolbar-click popup fix (9b64e0f,
+    # ratchet not updated then); +1 Runtime.terminateExecution in ALLOWED_CDP_METHODS, +2 the
+    # import and spread of tab-discard.js, which holds the tabs.discard command.
+    "chrome-extension/service-worker.js": 1603,
     # Lowered 1163 -> 1162 (2026-10-21): the popup's nodes frames are answered by
     # node_link.py; the one-line hello_ack freed the room for that branch and for
     # the one call that starts this computer's node when the companion connects.

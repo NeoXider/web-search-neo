@@ -29,7 +29,7 @@ from selenium.common.exceptions import NoSuchElementException, TimeoutException,
 
 from web_search_neo import bridge_auth
 from web_search_neo import bridge_daemon
-from web_search_neo import bridge_handshake
+from web_search_neo import bridge_handshake, frozen_tabs
 from web_search_neo.bridge_attach import AttachWait, attach_debugger
 from web_search_neo.chrome_availability import chrome_running, unavailable
 from web_search_neo.bridge_patience import Patience, patient
@@ -1464,8 +1464,6 @@ class ChromeBridgeDriver:
         self.tab_group = tab_group.strip() or DEFAULT_TAB_GROUP
         self._script_timeout = 15.0
         self._page_load_timeout = 30.0
-        # A script outlived its timeout and could not be stopped (_terminate_execution).
-        self._tab_frozen = False
         self._frame_session_id: str | None = None
         self._same_origin_frame_selector: str | None = None
         self.service = _BridgeService()
@@ -1663,31 +1661,10 @@ class ChromeBridgeDriver:
         return response.get("result") or {}
 
     def _terminate_execution(self) -> None:
-        """Stop a page script that outlived its timeout.
-
-        Giving up the wait does not stop the script: a synchronous loop (for example
-        reading innerText of every element on a large page) keeps the page's main
-        thread busy, and every later command on that tab - another script, a click,
-        a screenshot - queues behind it until the client gives up after minutes.
-        Runtime.terminateExecution can interrupt V8 while the thread is busy, and
-        does for a slow await. Measured on Chrome 158 (09.12.2026), a real endless
-        loop is different: through chrome.debugger the terminate command itself
-        never answers, so the tab is marked ``_tab_frozen`` and the session layer
-        moves to a fresh tab (browser_tools._replace_frozen_tab). An older
-        companion that refuses the method answers at once; that is not a freeze.
-        """
-        try:
-            self.bridge.request(
-                "cdp.send",
-                {"tabId": self.tab_id, "sessionId": self._frame_session_id,
-                 "method": "Runtime.terminateExecution", "params": {}},
-                timeout=5.0,
-            )
-            self._tab_frozen = False
-        except TimeoutError:
-            self._tab_frozen = True
-        except Exception:  # noqa: BLE001 - best effort; the timeout is reported either way
-            pass
+        """Stop a script that outlived its timeout; a real endless loop marks the tab frozen (frozen_tabs.py)."""
+        stopped = frozen_tabs.terminate_page_script(self.bridge, self.tab_id, self._frame_session_id)
+        if stopped is not None:
+            self._tab_frozen = stopped
 
     def execute_script(self, script: str, *args: Any) -> Any:
         result = self._evaluate(self._wrap_script(script, args, False))
@@ -1725,9 +1702,7 @@ class ChromeBridgeDriver:
                 timeout=timeout,
             )
         except TimeoutError as exc:
-            if command == "Runtime.evaluate":
-                # run_script / execute_js come through here: stop the script, or the
-                # tab stays frozen and every later command queues behind it.
+            if command == "Runtime.evaluate":  # run_script: stop the script, or the tab stays frozen
                 self._terminate_execution()
             if command != "Page.captureScreenshot":
                 raise

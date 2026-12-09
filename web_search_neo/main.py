@@ -2445,11 +2445,7 @@ async def web_action(
     type/name/tool/command/op/operation/method aliases are accepted; prefer action.
     Read web_info action_schema before unfamiliar actions or validation errors.
     fill uses fields={CSS_selector: value}.
-    Use a unique session_id per task/agent; never close another agent's tabs.
-    A step without session_id reuses the last session_id given earlier in the batch.
-    open without profile_mode starts a separate browser without sign-ins; pass
-    profile_mode='current' to drive the user's own signed-in Chrome. A persist=true
-    session left by an earlier MCP client needs {"action":"reattach","session_id":...} first.
+    Use a unique session_id per task/agent (later steps inherit it); never close others' tabs.
     summary='min' (or "summary": "min" in one action) returns short results.
     """
     if not actions or len(actions) > 32:

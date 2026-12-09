@@ -36,6 +36,12 @@ class _Companion:
         assert method == "runtime.health"
         return {"normal_windows": 1}
 
+    def claim_tab(self, tab_id: int) -> dict:
+        # Since 1.33.0 a tab is claimed before it is driven; the daemon answers
+        # with the run the claim was granted in.
+        return {"status": "granted", "granted": True, "tab_id": int(tab_id),
+                "browser_run": self.browser_run, "reason": None, "holder": None}
+
     def release_tab(self, tab_id: int, timeout: float = 5.0) -> dict:
         # The daemon drops the whole claim registry when the run changes, so a
         # release aimed at the old id could only hit a claim made since, in the

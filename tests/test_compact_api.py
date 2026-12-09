@@ -382,8 +382,9 @@ def test_scroll_screenshot_pagination_and_skill_are_published_for_small_models()
     assert "wait_seconds" in skill["schema"]["timeouts"]
     assert "timeout_ms does not exist" in skill["schema"]["timeouts"]
     assert "background" in skill["focus"]["default"]
-    assert "Only web_action show" in skill["focus"]["opt_in"]
-    assert "never minimizes, maximizes, restores, or resizes" in skill["focus"]["window_state"]
+    # 1.33.0: show is a one-shot handoff that needs foreground=true.
+    assert "foreground=true only when the user asks" in skill["focus"]["opt_in"]
+    assert "Page.bringToFront once" in skill["focus"]["window_state"]
     assert skill["visual_click"]["example"]["pointer_action"] == "click"
     assert "viewport CSS pixels" in skill["visual_click"]["call"]
     assert "scale" in skill["visual_click"]["mapping"]
@@ -417,25 +418,29 @@ def test_scroll_screenshot_pagination_and_skill_are_published_for_small_models()
 def test_show_schema_and_dispatch_make_foreground_an_explicit_opt_in(monkeypatch):
     schema = asyncio.run(main.web_info("action_schema", {"action": "show"}))
     assert schema["input_schema"]["required"] == ["action"]
-    assert set(schema["input_schema"]["properties"]) == {"action", "session_id"}
+    # 1.33.0: foreground is a published, explicit opt-in that defaults to false.
+    assert set(schema["input_schema"]["properties"]) == {"action", "session_id", "foreground"}
     assert schema["input_schema"]["properties"]["session_id"]["default"] == "default"
-    assert "only action" in schema["notes"]["only_foreground"]
-    assert "No minimize, maximize, restore, resize" in schema["notes"]["window_state"]
+    assert schema["input_schema"]["properties"]["foreground"]["default"] is False
+    assert "Requires foreground=true" in schema["notes"]["only_foreground"]
+    assert "Page.bringToFront once" in schema["notes"]["window_state"]
 
     monkeypatch.setattr(
         main.browser_tools,
         "show_session",
-        lambda session_id: {
+        lambda session_id, foreground=False: {
             "success": True,
+            "foreground": foreground,
             "session_id": session_id,
             "focus_requested": True,
             "warning": "foreground may interrupt the user",
         },
     )
     result = asyncio.run(
-        main.web_action([{"action": "show", "session_id": "explicit"}])
+        main.web_action([{"action": "show", "session_id": "explicit", "foreground": True}])
     )
     assert result["success"] is True
+    assert result["results"][0]["data"]["foreground"] is True
     assert result["results"][0]["data"]["focus_requested"] is True
     assert result["results"][0]["data"]["session_id"] == "explicit"
 

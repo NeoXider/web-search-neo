@@ -231,7 +231,10 @@ def test_the_bridge_client_records_tab_followed_from_an_answer():
     assert client.take_followed(42) == 77 and client.take_followed(42) is None
 
 
-def test_the_daemon_relays_tab_followed_to_the_client():
+def test_the_daemon_relays_a_result_to_the_client_that_asked():
+    """Following a replaced tab is the client's job now (tabs.resolve + a claim on
+    the successor, cdp/tab_follow.py); the daemon passes the answer through and
+    never invents a tab_followed of its own."""
     sent = []
 
     class _Client:
@@ -244,7 +247,7 @@ def test_the_daemon_relays_tab_followed_to_the_client():
     socket = object()
     daemon._routes = {"r1": _Route(client=_Client(), client_id="c1", extension=socket)}
     daemon._deliver_result(socket, {"id": "r1", "result": {"ok": 1}, "tab_followed": {"from": 1, "to": 2}})
-    assert sent == [{"type": "result", "id": "c1", "result": {"ok": 1}, "tab_followed": {"from": 1, "to": 2}}]
+    assert sent == [{"type": "result", "id": "c1", "result": {"ok": 1}}]
 
 
 def test_a_read_topic_is_answered_from_the_followed_tab(monkeypatch):
@@ -850,8 +853,8 @@ def test_the_contract_documents_the_new_behaviour():
     notes = main._action_documentation()
     assert "mode='keys'" in notes["type_text"]["mode"]
     assert "Neither false nor null means 'click again'" in notes["click"]["verification"]
-    assert "reattach" in notes["open"]["persist"] and "never 'default'" in notes["open"]["persist"]
-    assert "never is" in notes["open"]["tab_followed"]
+    assert "reattach" in notes["open"]["persist"] and "anonymous default" in notes["open"]["persist"]
+    assert "onReplaced" in notes["open"]["tab_followed"] and "another agent owns it" in notes["open"]["tab_followed"]
     assert "seconds=N" in notes["wait"]["sleep"]
     assert "idle_for_seconds" in notes["close_all"]["orphans"]
     assert "confirm_clear_all" in notes["cookies"]["paging"]
@@ -925,7 +928,9 @@ def test_the_service_worker_reports_redirects_on_the_answer():
     source = (_EXTENSION / "service-worker.js").read_text(encoding="utf-8")
     assert 'import {createTabFollower} from "./tab-follow.js";' in source
     assert '"tabs.resolve"' in source and "tabFollower.redirect(raw)" in source
-    assert "payload.tab_followed = {from: Number(raw.tabId), to: params.tabId}" in source
+    # A replaced tab is refused with the successor named, never driven silently:
+    # the server has to claim the replacement before it acts on it.
+    assert "Chrome replaced it with tab ${params.tabId}" in source
     assert "opener" not in (_EXTENSION / "tab-follow.js").read_text(encoding="utf-8").split("export")[1]
 
 
@@ -1409,15 +1414,15 @@ def test_claims_that_appear_just_before_the_reload_defer_it(refresh_state):
 
 
 def test_the_daemon_refuses_a_companion_reload_while_tabs_are_claimed():
-    import threading as _threading
+    from types import SimpleNamespace as types_namespace
 
-    daemon = BridgeDaemon.__new__(BridgeDaemon)
-    daemon._lock = _threading.Lock()
-    daemon._claims = {5: object()}
-    holder, refusal = daemon._claim_check(object(), "runtime.reload", {})
+    from web_search_neo.bridge_claims import check_tab_claim
+
+    held = types_namespace(client=types_namespace(label="main.py#1"), held_seconds=lambda: 60.0)
+    holder, refusal = check_tab_claim({5: held}, set(), object(), "runtime.reload", {})
     assert holder is None and "not reloaded" in refusal and "tab 5" in refusal
-    daemon._claims = {}
-    assert daemon._claim_check(object(), "runtime.reload", {}) == (None, None)
+    assert check_tab_claim({}, set(), object(), "runtime.reload", {}) == (None, None)
+    assert check_tab_claim({5: held}, set(), object(), "runtime.reload", {"force": True}) == (None, None)
 
 
 def test_tldextract_is_asked_about_private_domains(monkeypatch):

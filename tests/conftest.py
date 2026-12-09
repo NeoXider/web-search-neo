@@ -93,6 +93,10 @@ _PARKED_DIR = tempfile.mkdtemp(prefix="wsn-parked-")
 atexit.register(shutil.rmtree, _PARKED_DIR, ignore_errors=True)
 os.environ["WEB_SEARCH_NEO_PARKED_SESSIONS_FILE"] = str(Path(_PARKED_DIR) / "parked_sessions.json")
 os.environ["WEB_SEARCH_NEO_COMPANION_STATE_FILE"] = str(Path(_PARKED_DIR) / "companion_refresh.json")
+# Owned browser profiles too: under the real %LOCALAPPDATA%\WebSearchNeo\profiles a
+# test met markers written for the user's own registry ("Owned profile marker does
+# not match its registry identity", 09.12.2026) - and could have touched them.
+os.environ["WEB_SEARCH_NEO_PROFILE_ROOT"] = str(Path(_PARKED_DIR) / "profiles")
 
 
 @dataclass

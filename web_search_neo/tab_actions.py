@@ -42,7 +42,9 @@ def _session(session_id: Any) -> Any:
         return None
     with browser_tools._sessions_lock:
         session = browser_tools._sessions.get(session_id)
-    return session if session is not None and windows.uses_windows(session.driver) else None
+    if session is None or _frozen(session):  # uses_windows asks chromedriver, which waits on the page
+        return None
+    return session if windows.uses_windows(session.driver) else None
 
 
 def _baseline(session_id: Any) -> str | None:
@@ -67,7 +69,7 @@ def _closed_during(session_id: str, before: str, exc: BaseException) -> dict[str
     The session goes back to the window that opened this one and says so.
     """
     session = _session(session_id)
-    if session is None or not before:
+    if session is None or not before or _frozen(session):
         return None
     with session.lock:
         if windows.current_handle(session.driver) is not None or before in windows.handles(session.driver):
@@ -104,9 +106,14 @@ def _pick(fresh: list[dict[str, Any]], opener: str | None) -> dict[str, Any] | N
     return (own or fresh or [None])[0]
 
 
+def _frozen(session: Any) -> bool:
+    """The step froze the page (scripts._set_hung): asking chromedriver for windows would wait minutes."""
+    return bool(getattr(getattr(session, "driver", None), "_wsn_hung", False))
+
+
 def _report(session_id: str, before: str, result: Any, follow: bool) -> Any:
     session = _session(session_id)
-    if session is None:
+    if session is None or _frozen(session):
         return result
     with session.lock:
         fresh = windows.detect_new(session, before or None)

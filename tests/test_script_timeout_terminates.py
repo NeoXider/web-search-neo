@@ -76,7 +76,7 @@ def test_an_unstoppable_script_marks_the_tab_frozen(bridge_cls, frozen) -> None:
     with pytest.raises(TimeoutError):
         driver.execute_script("while (true) {}")
 
-    assert driver._tab_frozen is frozen
+    assert getattr(driver, "_tab_frozen", False) is frozen
 
 
 def test_a_refused_terminate_is_not_a_freeze() -> None:
@@ -85,13 +85,13 @@ def test_a_refused_terminate_is_not_a_freeze() -> None:
     with pytest.raises(TimeoutError):
         driver.execute_script("while (true) {}")
 
-    assert driver._tab_frozen is False
+    assert getattr(driver, "_tab_frozen", False) is False
 
 
 def test_a_frozen_tab_is_replaced_by_a_fresh_one(monkeypatch) -> None:
     from types import SimpleNamespace
 
-    from web_search_neo import browser_tools
+    from web_search_neo import browser_tools, frozen_tabs
 
     calls: list[tuple[str, dict]] = []
 
@@ -118,7 +118,7 @@ def test_a_frozen_tab_is_replaced_by_a_fresh_one(monkeypatch) -> None:
 
     monkeypatch.setattr(browser_tools, "_follow_replaced_tab", follow)
 
-    moved = browser_tools._replace_frozen_tab("s", session)
+    moved = frozen_tabs.replace_frozen_tab("s", session)
 
     assert moved["replaced"] is True and moved["from"] == 7 and moved["to"] == 8
     assert moved["reloaded"] is True and loaded == ["https://example.com/"]
@@ -132,7 +132,7 @@ def test_a_frozen_tab_is_replaced_by_a_fresh_one(monkeypatch) -> None:
 def test_a_healthy_tab_is_left_alone() -> None:
     from types import SimpleNamespace
 
-    from web_search_neo import browser_tools
+    from web_search_neo import frozen_tabs
 
     driver = SimpleNamespace(is_extension_bridge=True, _tab_frozen=False)
-    assert browser_tools._replace_frozen_tab("s", SimpleNamespace(driver=driver, current_tab_id=7)) is None
+    assert frozen_tabs.replace_frozen_tab("s", SimpleNamespace(driver=driver, current_tab_id=7)) is None

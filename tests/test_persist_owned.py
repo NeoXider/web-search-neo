@@ -301,7 +301,7 @@ def test_a_record_whose_browser_is_gone_is_cleaned_up_without_killing_anything()
 
 def test_the_python_sdk_job_is_named_in_the_open_answer(monkeypatch):
     monkeypatch.setattr(process_probe, "job_breakaway", lambda: "forbidden")
-    assert "job object" in owned_parking.outlives_client()
+    assert "client job may end Chrome/chromedriver" in owned_parking.outlives_client()
     monkeypatch.setattr(process_probe, "job_breakaway", lambda: "silent")
     assert owned_parking.outlives_client() is None
     with process_probe.detached_launch():
@@ -345,7 +345,7 @@ def test_under_the_python_sdk_job_the_answer_warns_and_nothing_is_left_behind(lo
     record = owned_parking.read("keep-job")
     if "persist_warning" not in opened["data"]:
         pytest.skip("this MCP SDK does not put the server into a kill-on-close job")
-    assert "job object" in opened["data"]["persist_warning"]
+    assert "client job may end Chrome/chromedriver" in opened["data"]["persist_warning"]
     import gc
 
     gc.collect()  # the SDK's job handle closes with its process object: the job ends its processes
@@ -353,10 +353,15 @@ def test_under_the_python_sdk_job_the_answer_warns_and_nothing_is_left_behind(lo
     while (owned_parking.driver_alive(record) or owned_parking.chrome_alive(record)) and time.monotonic() < deadline:
         time.sleep(0.25)
     assert not owned_parking.chrome_alive(record), "the job ended the browser with the client"
-    # The next server says so and cleans up what the job left (the profile, the record).
-    refused = persist_actions.reattach("keep-job")
-    assert refused["success"] is False and "no longer running" in refused["error"]
+    # 1.33: the warning's promise - a marked owned profile stays recoverable until its TTL,
+    # and the next server's reattach relaunches it. Closing it retires the parked work.
+    resumed = persist_actions.reattach("keep-job")
+    try:
+        assert resumed["success"] is True, resumed
+    finally:
+        persist_actions.close_session("keep-job")
     assert _wait_gone(record) == []
+    assert owned_parking.read("keep-job") is None
 
 
 def test_a_child_older_than_its_parent_is_a_stranger_behind_a_reused_pid():

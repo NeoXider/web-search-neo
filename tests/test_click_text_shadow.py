@@ -170,6 +170,8 @@ class _SameChromeBridge:
             return {"id": 7, "url": self.selenium.current_url, "title": self.selenium.title}
         if method == "frames.resolve":
             return {"sessionId": None, "sameOrigin": True}
+        if method == "debugger.attach":  # a new companion tab attaches at once (bridge_attach.py)
+            return {"tab_id": 7, "attached": True, "reused": False, "attach_ms": 0, "setup_ms": 0, "total_ms": 0}
         if method == "cdp.send":
             self.methods.append(params["method"])
             return self.selenium.execute_cdp_cmd(params["method"], params.get("params") or {})

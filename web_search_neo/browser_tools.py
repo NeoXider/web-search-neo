@@ -68,7 +68,7 @@ from web_search_neo import network_log as _network_log
 from web_search_neo import console_log as _console_log
 from web_search_neo import frame_capture as _frame_capture
 from web_search_neo import frame_health as _frame_health
-from web_search_neo import quiet_unload as _quiet_unload
+from web_search_neo import frozen_tabs as _frozen_tabs, quiet_unload as _quiet_unload
 from web_search_neo.chromedriver_cache import (
     cached_for_debugger as _cached_chromedriver_for_debugger,
     latest_cached as _latest_cached_chromedriver,
@@ -1125,59 +1125,6 @@ def _follow_replaced_tab(
     _remember_parked(session_id, session)
     logger.info("Session '%s' follows replaced tab %s -> %s", session_id, old_tab, new_tab)
     return new_tab
-
-
-def _replace_frozen_tab(session_id: str, session: BrowserSession) -> dict[str, Any] | None:
-    """Move a companion session off a tab that a runaway script froze.
-
-    A script stuck in an endless loop cannot be stopped through chrome.debugger
-    (``ChromeBridgeDriver._terminate_execution`` marks the tab), and until then
-    every later command on that tab - a script, a click, a screenshot, even
-    closing it - waits for minutes; measured 09.12.2026, the whole session was
-    lost. So the session opens a fresh background tab, follows it, loads the
-    same URL there, and discards the frozen tab (``tabs.discard`` drops its
-    renderer without asking it, then closes it). Page state is lost; the
-    answer says so. ``None`` when there is nothing to do.
-    """
-    driver = session.driver
-    if not getattr(driver, "is_extension_bridge", False) or not getattr(driver, "_tab_frozen", False):
-        return None
-    bridge = driver.bridge
-    old_tab = session.current_tab_id
-    try:
-        url = str((bridge.request("tabs.get", {"tabId": old_tab}, timeout=5.0) or {}).get("url") or "")
-    except Exception:
-        url = ""
-    try:
-        created = bridge.request(
-            "tabs.create",
-            {"url": "about:blank", "group": getattr(driver, "tab_group", None) or "AI", "active": False},
-            timeout=30.0,
-        )
-        new_tab = int(created["id"])
-    except Exception as exc:
-        return {"from": old_tab, "replaced": False, "error": f"no fresh tab: {_brief_error(exc)}"}
-    old_closed: Any
-    try:  # while the frozen tab is still this session's claim
-        old_closed = bridge.request("tabs.discard", {"tabId": old_tab}, timeout=10.0)
-    except Exception as exc:  # an older companion has no tabs.discard
-        old_closed = {"discarded": False, "error": _brief_error(exc)}
-    try:
-        _follow_replaced_tab(session_id, session, new_tab=new_tab)
-    except Exception as exc:
-        return {"from": old_tab, "replaced": False, "error": f"could not follow tab {new_tab}: {_brief_error(exc)}"}
-    driver._tab_frozen = False
-    reloaded = False
-    if url.startswith(("http://", "https://")):
-        try:
-            driver.get(url)
-            reloaded = True
-        except Exception as exc:
-            logger.warning("Reloading %s in fresh tab %s failed: %s", url, new_tab, _brief_error(exc))
-    session.pending_notice = None
-    logger.info("Session '%s' left frozen tab %s for %s", session_id, old_tab, new_tab)
-    return {"from": old_tab, "to": new_tab, "replaced": True, "url": url, "reloaded": reloaded,
-            "frozen_tab": old_closed}
 
 
 class _FollowRefused(RuntimeError):
@@ -3866,21 +3813,7 @@ def execute_js(
                 timeout_seconds=timeout_seconds, page_summary=_top_summary,
                 wait_until_ready=_wait_until_ready, describe_error=_brief_error,
             )
-            if answer.get("timed_out"):
-                moved = _replace_frozen_tab(session_id, session)
-                if moved is not None:
-                    answer["tab_replaced"] = moved
-                    if moved.get("replaced"):
-                        answer["error"] = (
-                            f"The script ran past its time limit in an endless loop and froze tab "
-                            f"{moved['from']}; Chrome cannot stop such a script, so the session moved "
-                            f"to fresh tab {moved['to']}"
-                            + (f" and loaded {moved['url']} again" if moved.get("reloaded") else "")
-                            + ". Page state from before (inputs, scroll, script variables) is gone; "
-                            "the session is usable right away. Bound loops over large pages "
-                            "(querySelectorAll on every element) to avoid this."
-                        )
-            answer = _script_results.shape(answer, save_to=save_to, offset=offset, max_chars=max_chars)
+            answer = _script_results.shape(_frozen_tabs.after_timeout(session_id, session, answer), save_to=save_to, offset=offset, max_chars=max_chars)
             # An empty answer on a framed page may be a script that looked for
             # something living in a cross-origin frame; say so (and only then,
             # so an ordinary call pays no extra round trip).

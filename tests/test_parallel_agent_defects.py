@@ -19,6 +19,19 @@ from web_search_neo import browser_tools
 from web_search_neo import main
 
 
+@pytest.fixture(autouse=True)
+def _claims_granted(monkeypatch):
+    """Since 1.33.0 a tab is claimed through the bridge daemon before it is driven.
+
+    No daemon runs under these tests; what they check is the session lifecycle
+    around the claim, so the claim itself is granted here.
+    """
+    monkeypatch.setattr(browser_tools, "_claim_tab", lambda tab_id: {
+        "status": "granted", "granted": True, "tab_id": int(tab_id), "browser_run": None,
+        "reason": None, "holder": None})
+    monkeypatch.setattr(browser_tools, "_release_claimed_tab", lambda tab_id: None)
+
+
 class _SwitchTo:
     def default_content(self) -> None:
         return None

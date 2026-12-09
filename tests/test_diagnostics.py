@@ -817,6 +817,14 @@ class _FakeCompanionBridge:
 
     KEPT = 500
 
+    # Since 1.33.0 every tab is claimed through the daemon before it is driven.
+    def claim_tab(self, tab_id):
+        return {"status": "granted", "granted": True, "tab_id": int(tab_id),
+                "browser_run": None, "reason": None, "holder": None}
+
+    def release_tab(self, tab_id):
+        return {"released": True, "tab_id": int(tab_id)}
+
     def __init__(self, tab_id: int = 77) -> None:
         self.tab_id = tab_id
         self.url = "https://example.test/already-open"

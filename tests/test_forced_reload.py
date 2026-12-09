@@ -60,6 +60,7 @@ def test_the_daemon_sends_a_forced_reload_past_its_claims():
     daemon = BridgeDaemon.__new__(BridgeDaemon)
     daemon._lock = threading.Lock()
     daemon._claims = {7: _Claim()}
+    daemon._clients = set()  # check_tab_claim reads the connected clients too
     assert daemon._claim_check(object(), "runtime.reload", {"force": True}) == (None, None)
     holder, refusal = daemon._claim_check(object(), "runtime.reload", {})
     assert holder is None and "tab 7" in refusal

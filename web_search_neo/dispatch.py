@@ -13,7 +13,7 @@ import os
 import time
 from typing import Any
 
-from web_search_neo import browser_tools, obstacle_recovery, presence_live, tab_actions
+from web_search_neo import browser_tools, frozen_tabs, obstacle_recovery, presence_live, tab_actions
 from web_search_neo.action_calls import resolve_action_call
 from web_search_neo.perception import min_summary
 
@@ -165,6 +165,11 @@ async def _attempt(facade: Any, index: int, spec: Any, action_name: str, argumen
     try:
         step_summary = min_summary.step_mode(arguments, facade._argument_model(spec.tool_name).model_fields, summary)
         validated = facade._validate_arguments(spec.tool_name, f"action '{action_name}'", arguments)
+        if action_name != "close":
+            frozen = frozen_tabs.frozen_session_error(facade._step_session(spec.tool_name, validated))
+            if frozen:  # fail in milliseconds instead of waiting on a chromedriver stuck on the page
+                return {"index": index, "action": action_name, "success": False, "error": frozen,
+                        "frozen_session": True}
         await lead_agent_presence(facade, spec.tool_name, action_name, validated)
         # Keys, typing, waits: a page may open a tab on those too (new_tabs, tab_actions.py).
         data = await tab_actions.observe_step(action_name, facade._step_session(spec.tool_name, validated),

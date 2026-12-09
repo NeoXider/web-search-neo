@@ -22,6 +22,7 @@ export const CODE_FILES = [
   "debugger-attach.js",
   "quiet-unload.js",
   "tab-groups.js",
+  "tab-discard.js",
   "code-hash.js",
 ];
 
