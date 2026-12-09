@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A page script that outlives its timeout is stopped with `Runtime.terminateExecution` (now forwarded by the companion). Before, giving up the wait left a synchronous loop running in the page, and every later command on that tab queued behind it for minutes. Reload the companion (or restart Chrome) to forward the new method; an older companion refuses it harmlessly.
+- A script in a real endless loop no longer costs the session. Measured on Chrome 158: through `chrome.debugger` that terminate command never answers, a fresh attach waits on the busy thread and even `chrome.tabs.remove` hangs. The driver now marks such a tab frozen, and `run_script` moves the session to a fresh background tab, loads the same URL there and discards the frozen tab through the new companion command `tabs.discard` (drops the renderer without asking it, then closes the tab). The answer carries `tab_replaced` and says page state was lost; the next command runs at once (live: loop step 11.7 s, next script 47 ms, versus minutes and a lost session before).
 - A closed Chrome answers with choices instead of one command: hidden `launch_chrome` (signed-in profile, no window), `window_mode:"normal"` for a visible window, `open` with `auto_launch:true`, or `profile_mode:"temporary"` without sign-ins. `health.choices` carries the same list.
 
 ## 1.33.0

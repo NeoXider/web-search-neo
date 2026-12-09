@@ -1464,6 +1464,8 @@ class ChromeBridgeDriver:
         self.tab_group = tab_group.strip() or DEFAULT_TAB_GROUP
         self._script_timeout = 15.0
         self._page_load_timeout = 30.0
+        # A script outlived its timeout and could not be stopped (_terminate_execution).
+        self._tab_frozen = False
         self._frame_session_id: str | None = None
         self._same_origin_frame_selector: str | None = None
         self.service = _BridgeService()
@@ -1667,8 +1669,12 @@ class ChromeBridgeDriver:
         reading innerText of every element on a large page) keeps the page's main
         thread busy, and every later command on that tab - another script, a click,
         a screenshot - queues behind it until the client gives up after minutes.
-        Runtime.terminateExecution interrupts V8 even while the thread is busy. An
-        older companion that does not forward the method refuses it; that is fine.
+        Runtime.terminateExecution can interrupt V8 while the thread is busy, and
+        does for a slow await. Measured on Chrome 158 (09.12.2026), a real endless
+        loop is different: through chrome.debugger the terminate command itself
+        never answers, so the tab is marked ``_tab_frozen`` and the session layer
+        moves to a fresh tab (browser_tools._replace_frozen_tab). An older
+        companion that refuses the method answers at once; that is not a freeze.
         """
         try:
             self.bridge.request(
@@ -1677,6 +1683,9 @@ class ChromeBridgeDriver:
                  "method": "Runtime.terminateExecution", "params": {}},
                 timeout=5.0,
             )
+            self._tab_frozen = False
+        except TimeoutError:
+            self._tab_frozen = True
         except Exception:  # noqa: BLE001 - best effort; the timeout is reported either way
             pass
 
@@ -1716,6 +1725,10 @@ class ChromeBridgeDriver:
                 timeout=timeout,
             )
         except TimeoutError as exc:
+            if command == "Runtime.evaluate":
+                # run_script / execute_js come through here: stop the script, or the
+                # tab stays frozen and every later command queues behind it.
+                self._terminate_execution()
             if command != "Page.captureScreenshot":
                 raise
             # Same exception type, because callers above catch it by type; what

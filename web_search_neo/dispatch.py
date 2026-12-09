@@ -191,6 +191,13 @@ async def _attempt(facade: Any, index: int, spec: Any, action_name: str, argumen
         }
 
 
+def _takes_session(facade: Any, spec: Any) -> bool:
+    try:
+        return "session_id" in facade._argument_model(spec.tool_name).model_fields
+    except Exception:
+        return False
+
+
 async def execute_actions(facade: Any, actions: list[dict[str, Any]], continue_on_error: bool = False,
                           summary: str = "full") -> dict[str, Any]:
     """Run an ordered action list, validating each against its published schema.
@@ -200,11 +207,21 @@ async def execute_actions(facade: Any, actions: list[dict[str, Any]], continue_o
     path would drift from the calls its file was validated against.
     """
     results: list[dict[str, Any]] = []
+    # A batch that opens session "s" and then says run_script without session_id
+    # meant "s", not "default": agents wrote it that way and got "session 'default'
+    # does not exist" (09.12.2026). Later steps inherit the last explicit session_id.
+    batch_session: str | None = None
     for index, raw_action in enumerate(actions):
         if not isinstance(raw_action, dict):
             raise ValueError(f"Action {index} must be an object")
         action_name, arguments, error = resolve_action_call(facade, raw_action)
         spec = facade._ACTIONS.get(action_name)
+        if error is None and spec is not None and isinstance(arguments, dict):
+            explicit = arguments.get("session_id")
+            if isinstance(explicit, str) and explicit:
+                batch_session = explicit
+            elif batch_session and "session_id" not in arguments and _takes_session(facade, spec):
+                arguments = {**arguments, "session_id": batch_session}
         if error is not None:
             results.append({"index": index, "action": action_name or None, "success": False, "error": error})
         elif spec is None:

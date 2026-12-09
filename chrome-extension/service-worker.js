@@ -568,6 +568,31 @@ const commands = {
     return {removed: true, id: numericId};
   },
 
+  // A tab whose page script never returns (an endless loop) answers nothing:
+  // Runtime.terminateExecution through chrome.debugger is not delivered, a new
+  // attach waits on the busy thread, and chrome.tabs.remove waits for an unload
+  // the page can never run. Discarding drops the renderer without asking it,
+  // and a discarded tab then closes at once. `close: false` keeps it discarded.
+  async "tabs.discard"({tabId, close = true}) {
+    const numericId = Number(tabId);
+    await restoreState();
+    if (attachedTabs.has(numericId)) {
+      await chrome.debugger.detach({tabId: numericId}).catch(() => {});
+    }
+    forgetTab(numericId);
+    const discarded = await chrome.tabs.discard(numericId);
+    const id = discarded?.id ?? numericId;
+    if (close !== false) {
+      try {
+        await chrome.tabs.remove(id);
+        return {discarded: true, removed: true, id};
+      } catch (error) {
+        console.warn(`bridge: removing discarded tab ${id} failed`, error);
+      }
+    }
+    return {discarded: Boolean(discarded), removed: false, id};
+  },
+
   // Marks a tab the agent drives so Chrome's "Close site? Changes you made may
   // not be saved" prompt never blocks it (quiet-unload.js). `enabled: false`
   // hands the page its own beforeunload behaviour back (`restore_source`).
