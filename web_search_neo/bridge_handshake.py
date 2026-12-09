@@ -32,13 +32,37 @@ import secrets
 import threading
 from typing import Any, Callable
 
+from websockets.exceptions import ConnectionClosed, ConnectionClosedOK
+
 from web_search_neo import bridge_auth
+
+
+class _OpeningHandshakeLogFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        # The socket can disappear before websockets sends the upgrade response.
+        # Preserve its original error reporting for other handshake failures.
+        exception = record.exc_info[1] if record.exc_info else None
+        if (
+            record.msg == "opening handshake failed"
+            and isinstance(exception, ConnectionClosed)
+            and exception.rcvd is None
+            and exception.sent is None
+        ):
+            record.levelno = logging.INFO
+            record.levelname = "INFO"
+            record.msg = "Bridge connection closed before WebSocket handshake completed"
+            record.args = ()
+            record.exc_info = None
+            record.exc_text = None
+        return True
+
 
 LOGGER = logging.getLogger("web_search_neo.bridge.daemon")
 # websockets logs every socket it opens and every plain request it turns down at INFO:
 # one line per agent call and per probe of the port. The daemon says what matters itself.
 SOCKET_LOGGER = logging.getLogger("web_search_neo.bridge.websockets")
 SOCKET_LOGGER.setLevel(logging.WARNING)
+SOCKET_LOGGER.addFilter(_OpeningHandshakeLogFilter())
 _MAX_PROBE_SOURCES = 32
 _probe_sources: set[str] = set()
 _probe_lock = threading.Lock()
@@ -122,6 +146,12 @@ def authenticate_peer(
         first = json.loads(websocket.recv(timeout=HANDSHAKE_TIMEOUT))
     except (TypeError, ValueError):
         first = None
+    except ConnectionClosed as exc:
+        if isinstance(exc, ConnectionClosedOK) or (exc.rcvd is None and exc.sent is None):
+            LOGGER.info("Bridge connection closed before hello")
+        else:
+            LOGGER.warning("A bridge peer never sent a hello: %s: %s", type(exc).__name__, exc)
+        return None
     except Exception as exc:
         LOGGER.warning("A bridge peer never sent a hello: %s: %s", type(exc).__name__, exc)
         return None

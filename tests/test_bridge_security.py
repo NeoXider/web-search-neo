@@ -12,14 +12,16 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed, ConnectionClosedError
 from websockets.sync.client import connect
 
 from web_search_neo import bridge_auth
 from web_search_neo import bridge_daemon
 from web_search_neo.bridge_daemon import BridgeDaemon, _Claim, _Client
+from web_search_neo.bridge_handshake import SOCKET_LOGGER, authenticate_peer
 
 from test_chrome_bridge import (
     TEST_TOKEN,
@@ -30,6 +32,35 @@ from test_chrome_bridge import (
     _next_frame,
     _running_daemon,
 )
+
+
+def test_opening_handshake_logs_disconnect_without_traceback(caplog) -> None:
+    caplog.set_level(logging.INFO)
+    for error in (ConnectionClosedError(None, None), RuntimeError("unexpected failure")):
+        try:
+            raise error
+        except Exception:
+            SOCKET_LOGGER.exception("opening handshake failed")
+
+    disconnect, unexpected = caplog.records
+    assert disconnect.levelno == logging.INFO
+    assert disconnect.exc_info is None
+    assert "closed before WebSocket handshake completed" in disconnect.message
+    assert unexpected.levelno == logging.ERROR
+    assert isinstance(unexpected.exc_info[1], RuntimeError)
+
+
+def test_disconnect_before_bridge_hello_logs_at_info(caplog) -> None:
+    caplog.set_level(logging.INFO)
+    websocket = Mock()
+    websocket.recv.side_effect = ConnectionClosedError(None, None)
+
+    assert authenticate_peer(
+        websocket, protocol=bridge_daemon.PROTOCOL, token_source=Mock(), extension_origin=""
+    ) is None
+    assert caplog.record_tuples == [
+        ("web_search_neo.bridge.daemon", logging.INFO, "Bridge connection closed before hello")
+    ]
 
 
 def _raw_client(port: int, nonce: str, pid: int, name: str | None = None):
