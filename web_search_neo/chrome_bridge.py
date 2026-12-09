@@ -1614,21 +1614,25 @@ class ChromeBridgeDriver:
         return_by_value: bool = True,
         timeout: float | None = None,
     ) -> dict[str, Any]:
-        response = self.bridge.request(
-            "cdp.send",
-            {
-                "tabId": self.tab_id,
-                "sessionId": self._frame_session_id,
-                "method": "Runtime.evaluate",
-                "params": {
-                    "expression": expression,
-                    "awaitPromise": await_promise,
-                    "returnByValue": return_by_value,
-                    "userGesture": True,
+        try:
+            response = self.bridge.request(
+                "cdp.send",
+                {
+                    "tabId": self.tab_id,
+                    "sessionId": self._frame_session_id,
+                    "method": "Runtime.evaluate",
+                    "params": {
+                        "expression": expression,
+                        "awaitPromise": await_promise,
+                        "returnByValue": return_by_value,
+                        "userGesture": True,
+                    },
                 },
-            },
-            timeout=timeout or self._command_timeout(),
-        )
+                timeout=timeout or self._command_timeout(),
+            )
+        except TimeoutError:
+            self._terminate_execution()
+            raise
         if response.get("exceptionDetails"):
             details = response["exceptionDetails"] or {}
             text = details.get("text") or "JavaScript evaluation failed"
@@ -1655,6 +1659,26 @@ class ChromeBridgeDriver:
                 detail = f"{text}{location}"
             raise WebDriverException(detail)
         return response.get("result") or {}
+
+    def _terminate_execution(self) -> None:
+        """Stop a page script that outlived its timeout.
+
+        Giving up the wait does not stop the script: a synchronous loop (for example
+        reading innerText of every element on a large page) keeps the page's main
+        thread busy, and every later command on that tab - another script, a click,
+        a screenshot - queues behind it until the client gives up after minutes.
+        Runtime.terminateExecution interrupts V8 even while the thread is busy. An
+        older companion that does not forward the method refuses it; that is fine.
+        """
+        try:
+            self.bridge.request(
+                "cdp.send",
+                {"tabId": self.tab_id, "sessionId": self._frame_session_id,
+                 "method": "Runtime.terminateExecution", "params": {}},
+                timeout=5.0,
+            )
+        except Exception:  # noqa: BLE001 - best effort; the timeout is reported either way
+            pass
 
     def execute_script(self, script: str, *args: Any) -> Any:
         result = self._evaluate(self._wrap_script(script, args, False))

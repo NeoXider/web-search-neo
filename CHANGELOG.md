@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A page script that outlives its timeout is stopped with `Runtime.terminateExecution` (now forwarded by the companion). Before, giving up the wait left a synchronous loop running in the page, and every later command on that tab queued behind it for minutes. Reload the companion (or restart Chrome) to forward the new method; an older companion refuses it harmlessly.
+- A closed Chrome answers with choices instead of one command: hidden `launch_chrome` (signed-in profile, no window), `window_mode:"normal"` for a visible window, `open` with `auto_launch:true`, or `profile_mode:"temporary"` without sign-ins. `health.choices` carries the same list.
+
 ## 1.33.0
 
 - Open and navigate companion tabs in the background. Discarded tabs and missing Chrome windows return guidance without activating tabs. Chrome startup defaults to hidden.

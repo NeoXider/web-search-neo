@@ -315,6 +315,7 @@ export const ALLOWED_CDP_METHODS = new Set([
   "Page.removeScriptToEvaluateOnNewDocument",
   "Page.setWebLifecycleState",
   "Runtime.evaluate",
+  "Runtime.terminateExecution",
   "Storage.getCookies",
   "Storage.setCookies",
 ]);

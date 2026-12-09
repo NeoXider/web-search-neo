@@ -41,9 +41,27 @@ def chrome_running() -> bool | None:
     return None
 
 
+# Chrome is closed: the agent picks one of these (or asks the user which one) instead of failing the task.
+CLOSED_CHOICES = [
+    {"action": "launch_chrome", "window_mode": "hidden",
+     "why": "start the user's signed-in Chrome hidden, no window appears (default)"},
+    {"action": "launch_chrome", "window_mode": "normal",
+     "why": "open a visible Chrome window for the user (when they want to watch or take over)"},
+    {"action": "open", "profile_mode": "current", "auto_launch": True,
+     "why": "the same open, starting hidden Chrome on the way"},
+    {"action": "open", "profile_mode": "temporary",
+     "why": "a separate browser without the user's sign-ins (public pages, local builds)"},
+]
+
+
 def unavailable(port: int, running: bool | None) -> dict[str, Any]:
     if running is False:
-        return {"state": "chrome_not_running", "message": f"Chrome is closed. Run {LAUNCH}."}
+        return {"state": "chrome_not_running", "choices": CLOSED_CHOICES, "message": (
+            f"Chrome is closed. Start it hidden with {LAUNCH} (signed-in profile, no window), "
+            '{"action":"launch_chrome","window_mode":"normal"} for a visible window, or retry this open with '
+            '"auto_launch":true; profile_mode "temporary" needs no Chrome but has no sign-ins. '
+            "If the user may want to see the browser, ask them which."
+        )}
     if running is True:
         return {"state": "companion_disconnected", "message": (
             f"Chrome is running, but the companion is not connected on port {port}. Run {SETUP}."
