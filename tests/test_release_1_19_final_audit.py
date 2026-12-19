@@ -205,8 +205,12 @@ def test_windows_kill_names_only_real_descendants(monkeypatch):
     stamps = {100: "win:500", 200: "win:600", 300: "win:700", 999: "win:10"}
     monkeypatch.setattr(process_tree, "windows_table", lambda: table)
     monkeypatch.setattr(process_tree, "started_at", lambda pid: stamps.get(pid))
-    monkeypatch.setattr(process_tree.sys, "platform", "win32")
-    monkeypatch.setattr(script_guard.os, "name", "nt")
+    # The mock taskkill reports success, so all simulated descendants exited.
+    # Never query unrelated real PIDs or load kernel32 on a Linux runner.
+    monkeypatch.setattr(process_tree, "_windows_exited", lambda pid: True)
+    from types import SimpleNamespace
+    monkeypatch.setattr(process_tree, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(script_guard, "os", SimpleNamespace(name="nt"))
     sent = []
     monkeypatch.setattr(script_guard.subprocess, "run",
                         lambda args, **k: sent.append(args) or subprocess.CompletedProcess(args, 0, "", ""))

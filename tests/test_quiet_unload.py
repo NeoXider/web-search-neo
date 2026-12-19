@@ -95,11 +95,10 @@ def test_new_companion_modules_are_hashed_and_versions_agree():
         assert name in chrome_bootstrap.CODE_FILES
         assert (EXTENSION / name).is_file()
     manifest = json.loads((EXTENSION / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == chrome_bootstrap.expected_extension_version() == "1.33.0"
-    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert re.search(r'^version = "1\.33\.0"', pyproject, re.M)
     from web_search_neo import __version__
-    assert __version__ == "1.33.0"
+    assert manifest["version"] == chrome_bootstrap.expected_extension_version() == __version__
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert re.search(r'^version = "' + re.escape(__version__) + r'"$', pyproject, re.M)
     assert chrome_bootstrap.expected_code_hash()
 
 

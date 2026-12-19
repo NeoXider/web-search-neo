@@ -691,7 +691,15 @@ def test_iframe_pointer_lands_on_the_exact_frame_local_coordinate(local_site):
         browser_tools.close_session("iframe-aim")
 
 
-def test_webgl_game_is_probed_and_played_to_the_win(local_site):
+def test_webgl_game_is_probed_and_played_to_the_win(local_site, monkeypatch):
+    # Use a software GPU for the isolated local fixture on GPU-less runners.
+    class SoftwareGL(browser_tools.Options):
+        def __init__(self):
+            super().__init__()
+            self.add_argument("--use-gl=angle")
+            self.add_argument("--use-angle=swiftshader")
+
+    monkeypatch.setattr(browser_tools, "Options", SoftwareGL)
     session = _open_fixture(local_site, WEBGL, "webgl-game")
     driver = session.driver
     try:
