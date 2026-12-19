@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import re
 from typing import Any
 
@@ -15,6 +16,17 @@ LOGGER = logging.getLogger("web_search_neo.bridge.claims")
 _DECIMAL = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
 _PREFIXED = re.compile(r"0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+")
 _TAB_INVENTORY = frozenset({"tabs.get", "tabs.resolve"})
+
+
+def require_foreground_permission() -> None:
+    """Only the computer owner can enable focus requests on the host."""
+    if os.environ.get("WEB_SEARCH_NEO_ALLOW_FOREGROUND") != "1":
+        raise ValueError(
+            "Foreground requests are disabled on this computer. The user can open the "
+            "agent tab from the companion panel. Keep working in the background."
+        )
+
+
 _TAB_COMMAND_PREFIXES = ("tabs.", "capture.", "cdp.", "console.", "debugger.", "events.",
                          "frames.", "mock.", "network.")
 
@@ -88,8 +100,14 @@ def check_tab_claim(
         return None, reload_refusal(claims, params)
     if method == "tabs.activate":
         return None, "Use show with foreground: true to show an owned tab."
-    if method == "cdp.send" and params.get("method") == "Page.bringToFront" and params.get("foreground") is not True:
-        return None, "Page.bringToFront requires foreground: true."
+    if method == "cdp.send" and params.get("method") == "Page.bringToFront":
+        if params.get("foreground") is not True:
+            return None, "Page.bringToFront requires foreground: true."
+        try:
+            require_foreground_permission()
+        except ValueError as exc:
+            return None, str(exc)
+        params["hostForeground"] = True
     if method in {"tabs.create", "tabs.list"} or not method.startswith(_TAB_COMMAND_PREFIXES):
         return None, None
     tab_id, bad = js_number_tab_id(params.get("tabId"))

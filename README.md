@@ -357,7 +357,7 @@ companion popup's Reconnect (Restart companion when its service worker has
 stopped) is the one action; Reload on its card at chrome://extensions is the
 fallback.
 
-The bundled companion is version 1.33.0 (`tabs.quietUnload` is described in
+The bundled companion is version 1.34.0 (`tabs.quietUnload` is described in
 "Dialogs, downloads, navigation"): reload it once for that to be live, with Reload
 on its card at `chrome://extensions` or by restarting Chrome. Chrome does not refresh an unpacked
 extension by itself, but from 1.3.1 the server does it instead: the worker
@@ -1104,9 +1104,17 @@ the user needs to open a normal window. Navigation, input, attachment and captur
 leave tab selection and OS focus alone. A discarded tab needs manual selection
 by the user before attachment.
 
-For a user-requested handoff, send
-`{"action":"show","session_id":"...","foreground":true}`. The companion uses
-`Page.bringToFront` once. Later actions still use the background path.
+Selecting an agent tab pauses automated input and page scripts for that tab.
+Switch to a different tab to let work continue. Use **Take over** (Alt+Shift+P)
+to pause all agents in the companion. Open a tab yourself from the companion
+panel when you want to inspect it.
+
+Foreground requests are disabled by default. To allow a one-shot handoff,
+the computer owner must set `WEB_SEARCH_NEO_ALLOW_FOREGROUND=1` for the
+server and bridge daemon before starting them. Only on the user's explicit
+request, send `{"action":"show","session_id":"...","foreground":true}`.
+The companion uses `Page.bringToFront` once. Input still waits until the
+tab is in the background.
 
 Chrome starves a tab nobody is looking at, which would make that useless: a
 hidden tab gets no `requestAnimationFrame` callbacks at all, timers are clamped

@@ -37,7 +37,7 @@ _AUTOMATION_SKILL = {
     },
     "focus": {
         "default": "Open, attach, navigate, input, and screenshot stay background; new temporary/persistent browsers default headless.",
-        "opt_in": "Call web_action show with foreground=true only when the user asks.",
+        "opt_in": "Foreground is off by default. Let the user open the tab from the companion. Only use show with foreground=true when requested and the host allows it.",
         "window_state": "show calls Page.bringToFront once on the selected session.",
     },
     "elements": {

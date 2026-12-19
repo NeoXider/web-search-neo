@@ -751,11 +751,11 @@ def test_wait_for_manual_challenge_resolution(local_site):
     session.driver.execute_script(
         "document.body.insertAdjacentHTML('afterbegin', "
         "'<div id=challenge>Verify you are human</div>');"
-        "setTimeout(() => document.getElementById('challenge').remove(), 150);"
+        "setTimeout(() => document.getElementById('challenge')?.remove(), 1200);"
     )
 
     result = browser_tools.wait_for_challenge_resolution(
-        "challenge-resolved", timeout_seconds=2, poll_interval_seconds=0.05
+        "challenge-resolved", timeout_seconds=8, poll_interval_seconds=0.05
     )
 
     assert result["success"] is True
@@ -976,6 +976,12 @@ def test_show_is_the_explicit_foreground_path_for_current_and_selenium(monkeypat
     }]))
     assert refused["success"] is False
     assert current.calls == selenium.calls == []
+    monkeypatch.delenv("WEB_SEARCH_NEO_ALLOW_FOREGROUND", raising=False)
+    for session_id in ("show-current", "show-selenium"):
+        with pytest.raises(ValueError, match="Foreground requests are disabled"):
+            browser_tools.show_session(session_id, foreground=True)
+    assert current.calls == selenium.calls == []
+    monkeypatch.setenv("WEB_SEARCH_NEO_ALLOW_FOREGROUND", "1")
     current_result = browser_tools.show_session("show-current", foreground=True)
     selenium_result = browser_tools.show_session("show-selenium", foreground=True)
 

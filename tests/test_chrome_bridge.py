@@ -198,7 +198,7 @@ globalThis.chrome = {
   tabs: {
     onRemoved: listener("tabRemoved"),
     query: async () => [],
-    get: async () => ({}),
+    get: async tabId => ({id: tabId, active: false}),
     update: async () => ({}),
   },
   tabGroups: {query: async () => []},
@@ -391,7 +391,7 @@ def _hello(
     message: dict = {
         "type": "hello",
         "protocol": bridge_daemon.PROTOCOL if protocol is None else protocol,
-        "browser": {"name": "Test Chrome", "extension_version": "1.33.0"},
+        "browser": {"name": "Test Chrome", "extension_version": "1.34.0"},
         "nonce": nonce,
     }
     if role is not None:
@@ -2211,6 +2211,39 @@ const ask = async (socket, method, params) => {
 
 
 @requires_node
+def test_selecting_a_driven_tab_stops_input_and_scripts_until_backgrounded() -> None:
+    outcome = _node_worker_eval(
+        _WORKER_READY + _TAB_WORLD + _VERIFIED_SOCKET + """
+        const socket = await openSocket();
+        const sent = [];
+        let active = false;
+        chrome.tabs.get = async id => ({id, active, windowId: 1});
+        chrome.debugger.sendCommand = async (target, method, params) => {
+          if (method.startsWith("Input.") || method === "Runtime.evaluate")
+            sent.push([target.tabId, method, params.userGesture]);
+          return {};
+        };
+        const send = method => ask(socket, "cdp.send", {tabId: 7, method, params: {userGesture: true}});
+        await send("Input.dispatchMouseEvent");
+        active = true;
+        const blocked = [];
+        for (const method of ["Input.dispatchMouseEvent", "Input.insertText", "Input.dispatchKeyEvent",
+                              "Input.dispatchTouchEvent", "Runtime.evaluate", "Emulation.setFocusEmulationEnabled"]) {
+          blocked.push(await send(method));
+        }
+        blocked.push(await ask(socket, "tabs.navigate", {tabId: 7, url: "about:blank"}));
+        blocked.push(await ask(socket, "tabs.remove", {tabId: 7}));
+        active = false;
+        await send("Runtime.evaluate");
+        return {sent, blocked, updated: globalThis.__world.updated};
+        """
+    )
+    assert all("User control" in answer_error(item) for item in outcome["blocked"])
+    assert outcome["updated"] == []
+    assert outcome["sent"] == [[7, "Input.dispatchMouseEvent", True], [7, "Runtime.evaluate", False]]
+
+
+@requires_node
 def test_a_new_tab_opens_behind_the_window_the_user_is_working_in() -> None:
     """The default has to be the polite one: the browser is not ours."""
     outcome = _node_worker_eval(
@@ -2593,14 +2626,16 @@ def test_bring_to_front_rejects_missing_or_non_boolean_opt_in() -> None:
         const legacy = await ask(socket, "tabs.activate", {tabId: 7});
         const defaultShow = await ask(socket, "cdp.send", params);
         const textShow = await ask(socket, "cdp.send", {...params, foreground: "true"});
-        const optedIn = await ask(socket, "cdp.send", {...params, foreground: true});
-        return {legacy, defaultShow, textShow, optedIn, cdp,
+        const requestOnly = await ask(socket, "cdp.send", {...params, foreground: true});
+        const optedIn = await ask(socket, "cdp.send", {...params, foreground: true, hostForeground: true});
+        return {legacy, defaultShow, textShow, requestOnly, optedIn, cdp,
                 updated: globalThis.__world.updated, raised: globalThis.__world.raised};
         """
     )
     assert "Unknown bridge method" in answer_error(outcome["legacy"])
     assert "foreground: true" in answer_error(outcome["defaultShow"])
     assert "foreground: true" in answer_error(outcome["textShow"])
+    assert "host has not enabled" in answer_error(outcome["requestOnly"])
     assert answer_error(outcome["optedIn"]) is None
     assert outcome["cdp"] == [{"tabId": 7}]
     assert outcome["updated"] == outcome["raised"] == []

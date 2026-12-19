@@ -26,6 +26,16 @@ const ALLOWED_WHILE_PAUSED = new Set([
 ]);
 const storage = () => chrome.storage?.session || chrome.storage?.local;
 
+// A bridge claim coordinates agents. It doesn't give them the selected
+// tab when a person switches to it. Check again on each command, including
+// scripts and frame input, since a gesture can span many async steps.
+export async function requireBackgroundTab(tabId) {
+  const tab = await chrome.tabs.get(Number(tabId));
+  if (tab.active !== false) {
+    throw new Error("User control: this tab is active. Input stopped. Wait for the user to switch away or use a background tab.");
+  }
+}
+
 let pausedSince = 0;
 let loaded = null;
 
@@ -79,3 +89,27 @@ chrome.commands?.onCommand?.addListener(command => {
   if (command === TAKE_OVER_COMMAND) loadPause().then(() => setPaused(!pausedSince));
 });
 loadPause();
+
+// The marker every in-page signal carries. Only the server's own presence
+// installer, pings and teardown contain it; page scripts are never inspected,
+// only the commands the server sends through cdp.send below.
+const PRESENCE_MARKER = "__wsnPresence";
+// Answered while the switch is off instead of the registration the server
+// asked for. Truthy, so the server treats the script as armed and keeps
+// pinging through the stub below rather than retrying the install.
+const PRESENCE_OFF_IDENTIFIER = "wsn-presence-off";
+
+// A stand-in answer for one presence-shaped command, or undefined when the
+// command is real work and must reach the debugger. The server treats presence
+// as decoration and swallows these the way it swallows a closed tab.
+export function presenceStandIn(method, params) {
+  // A cdp.send envelope carries {tabId, sessionId?, method, params}: the
+  // script text lives one level down, not beside the method name.
+  const inner = params?.params && typeof params.params === "object" ? params.params : {};
+  const source = method === "Page.addScriptToEvaluateOnNewDocument" ? String(inner.source || "")
+    : method === "Runtime.evaluate" ? String(inner.expression || "")
+    : "";
+  if (!source || !source.includes(PRESENCE_MARKER)) return undefined;
+  if (method === "Page.addScriptToEvaluateOnNewDocument") return {identifier: PRESENCE_OFF_IDENTIFIER};
+  return {result: {type: "boolean", value: true}};
+}

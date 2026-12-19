@@ -311,7 +311,7 @@ _ACTION_NOTES = {
     },
     "show": {
         "only_foreground": "Requires foreground=true. Call only when the user asks to see the tab.",
-        "window_state": "Calls Page.bringToFront once for the target tab.",
+        "window_state": "Disabled by default. With host opt-in, calls Page.bringToFront once for the target tab.",
         "result": "focus_requested=true confirms the explicit request was sent; warning names the user interruption risk.",
     },
     "attach_tab": {

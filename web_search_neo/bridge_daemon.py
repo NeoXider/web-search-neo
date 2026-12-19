@@ -1007,8 +1007,8 @@ class BridgeDaemon:
             extension = self._extension
             tab_id = None if method in {"tabs.get", "tabs.resolve", "tabs.list", "tabs.create"} else params.get("tabId")
             if refusal is None and (method == "tabs.create" or tab_id is not None):
-                if compare_versions(self._browser_info.get("extension_version"), "1.33.0") not in {0, 1}:
-                    refusal = "Reload the Chrome companion to version 1.33.0 or newer before driving tabs."
+                if compare_versions(self._browser_info.get("extension_version"), "1.34.0") not in {0, 1}:
+                    refusal = "Reload the Chrome companion to version 1.34.0 or newer before driving tabs."
             if refusal is None and extension is not None:
                 self._routes[relay_id] = _Route(client, client_id, extension, method, tab_id)
         if refusal is not None:

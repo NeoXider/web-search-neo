@@ -7699,14 +7699,14 @@ def show_session(session_id: str = "default", *, foreground: bool = False) -> di
     """Request a one-shot foreground handoff at the user's request."""
     if foreground is not True:
         raise ValueError("show requires foreground: true and an explicit request from the user.")
+    from web_search_neo.bridge_claims import require_foreground_permission
+    require_foreground_permission()
     session = _get_session(session_id)
     with session.lock:
         driver = session.driver
         if session.profile_mode == "current":
             driver.activate_tab(foreground=True)
         else:
-            # CDP's page-level foreground request works for Selenium-owned and
-            # debugger-attached browsers without a window-state mutation API.
             driver.execute_cdp_cmd("Page.bringToFront", {})
         return {
             **_page_summary(driver, session_id),

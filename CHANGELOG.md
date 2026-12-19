@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.34.0
+
+- Keep the selected Chrome tab under user control. The companion checks the target before input, scripts, navigation and close operations. Switch away to continue background work.
+- Require the host owner's opt-in before accepting a foreground request. Stop marking every evaluated script as a user gesture. Reload the companion and restart the bridge when upgrading.
 
 - The daemon log no longer fills with tracebacks when a client socket drops before the WebSocket handshake or before its hello (agent processes ending, port probes): these are one INFO line now, and other handshake failures keep their error and traceback (`bridge_handshake.py`).
 - A separate (isolated/temporary) browser frozen by an endless script no longer holds the next step for minutes. After the 5 s script timeout, the new-tab check after the step asked chromedriver for its windows, and chromedriver waits on the frozen page: 120 s HTTP timeout plus two urllib3 retries, measured 98 s up to 4.5 min. A frozen session is now skipped by the window checks, and every later step except `close` fails at once with `frozen_session: true` and how to recover (live: loop step 10.0 s, next step 0 ms, close 4.8 s). The frozen-page logic for both browsers lives in `web_search_neo/frozen_tabs.py`, and the companion's `tabs.discard` in `chrome-extension/tab-discard.js`.

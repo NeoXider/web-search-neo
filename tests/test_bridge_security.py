@@ -108,7 +108,7 @@ def test_a_command_on_another_agents_tab_is_refused_with_the_owner_named() -> No
             _command(owner, "old-worker", "tabs.create", {})
             assert "Reload the Chrome companion" in _next_frame(owner, "result")["error"]
             with daemon._lock:
-                daemon._browser_info["extension_version"] = "1.33.0"
+                daemon._browser_info["extension_version"] = "1.34.0"
             _command(owner, "new", "tabs.create", {"active": True})
             creation = companion.take_command()
             assert creation["params"]["active"] is False
@@ -129,6 +129,10 @@ def test_a_command_on_another_agents_tab_is_refused_with_the_owner_named() -> No
             assert "must be claimed" in _next_frame(intruder, "result")["error"]
             _command(owner, "no-opt-in", "cdp.send", {"tabId": 41, "method": "Page.bringToFront"})
             assert "foreground: true" in _next_frame(owner, "result")["error"]
+            _command(owner, "no-host-permission", "cdp.send", {
+                "tabId": 41, "method": "Page.bringToFront", "foreground": True,
+            })
+            assert "Foreground requests are disabled" in _next_frame(owner, "result")["error"]
 
             # Harmless metadata reads still go through.
             _command(intruder, "peek", "tabs.get", {"tabId": 41})
@@ -390,9 +394,8 @@ def test_token_files_are_readable_by_the_current_user_only(tmp_path, monkeypatch
     extension = tmp_path / "bridge-token.js"
     monkeypatch.setattr(bridge_auth, "EXTENSION_TOKEN_FILE", extension)
     bridge_auth.write_extension_token(TEST_TOKEN)
-    listing = subprocess.run(
-        ["icacls", str(extension)], capture_output=True, text=True, check=True
-    ).stdout
+    code, listing = bridge_auth._run_icacls(["icacls", str(extension)])
+    assert code == 0
     entries = [line.replace(str(extension), "").strip() for line in listing.splitlines()]
     entries = [entry for entry in entries if ":" in entry and "Successfully" not in entry]
     assert entries, listing

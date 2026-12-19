@@ -1625,7 +1625,7 @@ class ChromeBridgeDriver:
                         "expression": expression,
                         "awaitPromise": await_promise,
                         "returnByValue": return_by_value,
-                        "userGesture": True,
+                        "userGesture": False,
                     },
                 },
                 timeout=timeout or self._command_timeout(),

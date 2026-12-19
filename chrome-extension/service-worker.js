@@ -22,7 +22,7 @@ import {createBackgroundCapture} from "./background-capture.js";
 import {createTabFollower} from "./tab-follow.js";
 import {selfCodeHash} from "./code-hash.js";
 import {PROTOCOL_VERSION, advanceHandshake, bytesToHex, loadBridgeToken, newNonce} from "./bridge-auth.js";
-import {controlMessage, pauseState, refuseWhilePaused} from "./control.js";
+import {controlMessage, pauseState, refuseWhilePaused, requireBackgroundTab, presenceStandIn} from "./control.js";
 import {createNodeRelay} from "./nodes.js";
 import {createDebuggerAttacher} from "./debugger-attach.js";
 import {createQuietUnload} from "./quiet-unload.js";
@@ -321,30 +321,6 @@ export const ALLOWED_CDP_METHODS = new Set([
   "Storage.setCookies",
 ]);
 
-// The marker every in-page signal carries. Only the server's own presence
-// installer, pings and teardown contain it; page scripts are never inspected,
-// only the commands the server sends through cdp.send below.
-const PRESENCE_MARKER = "__wsnPresence";
-// Answered while the switch is off instead of the registration the server
-// asked for. Truthy, so the server treats the script as armed and keeps
-// pinging through the stub below rather than retrying the install.
-const PRESENCE_OFF_IDENTIFIER = "wsn-presence-off";
-
-// A stand-in answer for one presence-shaped command, or undefined when the
-// command is real work and must reach the debugger. The server treats presence
-// as decoration and swallows these the way it swallows a closed tab.
-function presenceStandIn(method, params) {
-  // A cdp.send envelope carries {tabId, sessionId?, method, params}: the
-  // script text lives one level down, not beside the method name.
-  const inner = params?.params && typeof params.params === "object" ? params.params : {};
-  const source = method === "Page.addScriptToEvaluateOnNewDocument" ? String(inner.source || "")
-    : method === "Runtime.evaluate" ? String(inner.expression || "")
-    : "";
-  if (!source || !source.includes(PRESENCE_MARKER)) return undefined;
-  if (method === "Page.addScriptToEvaluateOnNewDocument") return {identifier: PRESENCE_OFF_IDENTIFIER};
-  return {result: {type: "boolean", value: true}};
-}
-
 // Third-party response stubs, answered inside the extension over the CDP Fetch
 // domain (Fetch.enable + Fetch.fulfillRequest), so the page never sees the
 // real endpoint. One entry per tab; patterns are CDP urlPattern wildcards
@@ -468,6 +444,13 @@ if (typeof chrome !== "undefined" && chrome.debugger && chrome.debugger.onEvent)
 
 async function cdpSend({tabId, sessionId, method, params = {}}) {
   await ensureDebugger(tabId);
+  if (method.startsWith("Input.") || method.startsWith("Emulation.") ||
+      ["Runtime.evaluate", "DOM.setFileInputFiles", "Page.reload", "Page.addScriptToEvaluateOnNewDocument"].includes(method)) {
+    await requireBackgroundTab(tabId);
+    await refuseWhilePaused("cdp.send");
+  }
+  // Don't give arbitrary evaluation the authority of a user gesture.
+  if (method === "Runtime.evaluate") params = {...params, userGesture: false};
   const target = sessionId ? {tabId, sessionId} : {tabId};
   return chrome.debugger.sendCommand(target, method, params);
 }
@@ -546,6 +529,7 @@ const commands = {
 
   async "tabs.navigate"({tabId, url}) {
     const numericId = Number(tabId);
+    await requireBackgroundTab(numericId);
     for (const [key, entry] of childSessions) {
       if (entry.tabId === numericId) childSessions.delete(key);
     }
@@ -560,6 +544,7 @@ const commands = {
     if (attachedTabs.has(numericId)) {
       await chrome.debugger.detach({tabId: numericId}).catch(() => {});
     }
+    await requireBackgroundTab(numericId);
     forgetTab(numericId);
     try {
       await chrome.tabs.remove(numericId);
@@ -587,6 +572,7 @@ const commands = {
     const tabId = Number(params.tabId);
     if (method === "Page.bringToFront") {
       if (params.foreground !== true) throw new Error("Page.bringToFront requires foreground: true.");
+      if (params.hostForeground !== true) throw new Error("The host has not enabled foreground access.");
       return cdpSend({tabId, method});
     }
     if (!ALLOWED_CDP_METHODS.has(method)) {
@@ -985,6 +971,9 @@ export async function handleCommand(connection, message) {
     }
     const handler = commands[method];
     if (!handler) throw new Error(`Unknown bridge method: ${method}`);
+    if (method === "tabs.discard" || (method === "tabs.quietUnload" && params.enabled !== false)) {
+      await requireBackgroundTab(params.tabId);
+    }
     payload = {result: await handler(params)};
   } catch (error) {
     payload = {error: `${error?.name || "Error"}: ${error?.message || error}`};

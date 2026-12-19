@@ -78,7 +78,7 @@ LEGACY_MAX_LINES = {
     # Raised 1592 -> 1603 (2026-12-09): 1600 already since the toolbar-click popup fix (9b64e0f,
     # ratchet not updated then); +1 Runtime.terminateExecution in ALLOWED_CDP_METHODS, +2 the
     # import and spread of tab-discard.js, which holds the tabs.discard command.
-    "chrome-extension/service-worker.js": 1603,
+    "chrome-extension/service-worker.js": 1592,
     # Lowered 1163 -> 1162 (2026-10-21): the popup's nodes frames are answered by
     # node_link.py; the one-line hello_ack freed the room for that branch and for
     # the one call that starts this computer's node when the companion connects.
