@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 import socket
 import sys
 import threading
@@ -87,12 +87,12 @@ def test_idle_timeout_respects_active_requests_and_zero(monkeypatch, tmp_path, c
             assert ready.wait(3)
             call = pool.submit(mcp_cli.send, port, {"tool": "web_info"}, 3)
             assert started.wait(3)
-            with pytest.raises(TimeoutError):
+            with pytest.raises(FutureTimeout):
                 daemon.result(timeout=0.25)
             release.set()
             assert call.result(3)["content"] == [{"type": "text", "text": "finished"}]
             if idle_timeout == 0:
-                with pytest.raises(TimeoutError):
+                with pytest.raises(FutureTimeout):
                     daemon.result(timeout=0.25)
                 assert mcp_cli.send(port, {"op": "stop"}, 3)["stopped"]
             assert daemon.result(3) == 0

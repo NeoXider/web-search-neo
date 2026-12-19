@@ -75,6 +75,7 @@ import os
 import re
 import secrets
 import sqlite3
+import sys
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -404,7 +405,13 @@ class OneShotGuard:
                 try:
                     claimed_rows = self._plan_claim(conn, MappingProxyType(data), digest)
                 finally:
-                    conn.set_authorizer(None)
+                    # Python 3.10 treats None as a callback that fails every
+                    # subsequent statement, including COMMIT and ROLLBACK.
+                    # Restore normal access only after the plan hook has exited.
+                    if sys.version_info >= (3, 11):
+                        conn.set_authorizer(None)
+                    else:
+                        conn.set_authorizer(lambda *_: sqlite3.SQLITE_OK)
                 if not conn.in_transaction:
                     raise StorageError("trusted plan hook ended its transaction")
                 if type(claimed_rows) is not int or claimed_rows != 1:

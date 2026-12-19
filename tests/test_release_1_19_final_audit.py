@@ -173,7 +173,8 @@ def test_windows_taskkill_failure_is_a_problem_and_cleanup_still_runs(monkeypatc
     monkeypatch.setattr(browser_tools, "_sessions", {})
     monkeypatch.setattr(browser_tools.request_mocks, "forget", forgotten.append)
     monkeypatch.setattr(browser_tools, "_release_claimed_tab", lambda tab_id: None)
-    monkeypatch.setattr(script_guard.os, "name", "nt")
+    monkeypatch.setattr(script_guard, "os", types.SimpleNamespace(name="nt", path=os.path))
+    monkeypatch.setattr(script_guard.process_tree, "family", lambda pid: [(pid, "win:1")])
 
     def missing(*_args, **_kwargs):
         raise FileNotFoundError(2, "The system cannot find the file specified", "taskkill")
@@ -189,7 +190,7 @@ def test_windows_taskkill_failure_is_a_problem_and_cleanup_still_runs(monkeypatc
 
 def test_windows_taskkill_exit_code_is_reported(monkeypatch):
     from web_search_neo.sessions import process_tree
-    monkeypatch.setattr(script_guard.os, "name", "nt")
+    monkeypatch.setattr(script_guard, "os", types.SimpleNamespace(name="nt", path=os.path))
     monkeypatch.setattr(process_tree, "family", lambda pid: [(777, "win:1")])
     monkeypatch.setattr(process_tree, "still_running", lambda pid, stamp: True)  # taskkill did not stop it
     monkeypatch.setattr(script_guard.subprocess, "run", lambda args, **k: subprocess.CompletedProcess(
