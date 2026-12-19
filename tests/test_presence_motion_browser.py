@@ -41,6 +41,11 @@ def visible_page(local_site, monkeypatch):
         pytest.skip(f"Chrome/Selenium is unavailable: {exc}")
     session = browser_tools._get_session(session_id)
     session.headless = False
+    # A Windows runner can request reduced motion. Exercise animation here
+    # and explicitly switch to reduce in the still-ring test below.
+    session.driver.execute_cdp_cmd("Emulation.setEmulatedMedia", {
+        "features": [{"name": "prefers-reduced-motion", "value": "no-preference"}],
+    })
     session.driver.execute_script("""
       document.body.innerHTML = '<button id="go" style="position:absolute;left:520px;top:300px;'
         + 'width:160px;height:50px">Sign in</button><div style="height:3000px"></div>';

@@ -595,7 +595,12 @@ def test_perf_report_measures_a_cold_isolated_load(fixture_sites):
     assert isinstance(metrics["ttfb_ms"], int) and metrics["ttfb_ms"] >= 0
     assert isinstance(metrics["fcp_ms"], int) and metrics["load_ms"] is not None
     assert data["resources"]["count"] >= 3 and "script" in data["resources"]["by_initiator"]
-    assert metrics["cls"] is not None and data["ratings"]["ttfb_ms"] == "good"
+    assert metrics["cls"] is not None
+    # Test the rating against the measured latency. A busy runner can
+    # take more than 800 ms even to serve the local fixture.
+    ttfb = metrics["ttfb_ms"]
+    expected = "good" if ttfb <= 800 else "needs-improvement" if ttfb <= 1800 else "poor"
+    assert data["ratings"]["ttfb_ms"] == expected
     assert data["render_blocking"]["count"] >= 1  # the head stylesheet and sync script
 
 
