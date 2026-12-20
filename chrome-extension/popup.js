@@ -1,6 +1,7 @@
 const panelNode = document.querySelector("#panel");
 const enabledInput = document.querySelector("#enabled");
 const presenceInput = document.querySelector("#presence");
+const activeTabControlInput = document.querySelector("#active-tab-control");
 const reconnectButton = document.querySelector("#reconnect");
 const releaseButton = document.querySelector("#release-tabs");
 const statusNode = document.querySelector("#status");
@@ -123,6 +124,10 @@ function render(state) {
   // An older worker sends no presence flag; the switch has always meant on.
   presenceInput.checked = state.presence !== false;
   presenceInput.disabled = false;
+  if (activeTabControlInput) {
+    activeTabControlInput.checked = state.active_tab_control === true;
+    activeTabControlInput.disabled = !("active_tab_control" in state);
+  }
   reconnectButton.disabled = !state.enabled;
   // A worker that answered is alive again: undo the restart-only mode.
   reconnectButton.textContent = "Reconnect";
@@ -420,6 +425,17 @@ presenceInput.addEventListener("change", async () => {
   }
 });
 
+activeTabControlInput?.addEventListener("change", async () => {
+  activeTabControlInput.disabled = true;
+  try {
+    await send("companion.setActiveTabControl", {active_tab_control: activeTabControlInput.checked});
+    await refresh();
+  } catch (error) {
+    await refresh();
+    messageNode.textContent = error.message;
+  }
+});
+
 reconnectButton.addEventListener("click", async () => {
   if (workerGone) {
     restartCompanion();
@@ -609,6 +625,7 @@ let previewVersion = "1.34.0";
 let previewUpdate = null;
 let previewEnabled = true;
 let previewPresence = true;
+let previewActiveTabControl = false;
 let previewAgents = 3;
 let previewPaused = false;
 
@@ -638,6 +655,7 @@ function baseState() {
     default_max_sessions: 30,
     max_sessions_ceiling: previewCeiling,
     presence: previewPresence,
+    active_tab_control: previewActiveTabControl,
     next_attempt_at: 0,
     version: previewVersion,
     failure_kind: null,
@@ -673,6 +691,10 @@ function previewSend(type, extra = {}) {
   }
   if (type === "companion.setPresence") {
     previewPresence = extra.presence !== false;
+    return Promise.resolve(currentPreviewStatus());
+  }
+  if (type === "companion.setActiveTabControl") {
+    previewActiveTabControl = extra.active_tab_control === true;
     return Promise.resolve(currentPreviewStatus());
   }
   if (type === "companion.connectNow") return Promise.resolve(currentPreviewStatus());

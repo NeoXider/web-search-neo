@@ -22,7 +22,10 @@ import {createBackgroundCapture} from "./background-capture.js";
 import {createTabFollower} from "./tab-follow.js";
 import {selfCodeHash} from "./code-hash.js";
 import {PROTOCOL_VERSION, advanceHandshake, bytesToHex, loadBridgeToken, newNonce} from "./bridge-auth.js";
-import {controlMessage, pauseState, refuseWhilePaused, requireBackgroundTab, presenceStandIn} from "./control.js";
+import {
+  activeTabControlState, controlMessage, loadActiveTabControl, pauseState, presenceStandIn,
+  refuseWhilePaused, requireBackgroundTab,
+} from "./control.js";
 import {createNodeRelay} from "./nodes.js";
 import {createDebuggerAttacher} from "./debugger-attach.js";
 import {createQuietUnload} from "./quiet-unload.js";
@@ -446,7 +449,7 @@ async function cdpSend({tabId, sessionId, method, params = {}}) {
   await ensureDebugger(tabId);
   if (method.startsWith("Input.") || method.startsWith("Emulation.") ||
       ["Runtime.evaluate", "DOM.setFileInputFiles", "Page.reload", "Page.addScriptToEvaluateOnNewDocument"].includes(method)) {
-    await requireBackgroundTab(tabId);
+    await requireBackgroundTab(tabId, {interactive: true});
     await refuseWhilePaused("cdp.send");
   }
   // Don't give arbitrary evaluation the authority of a user gesture.
@@ -529,7 +532,8 @@ const commands = {
 
   async "tabs.navigate"({tabId, url}) {
     const numericId = Number(tabId);
-    await requireBackgroundTab(numericId);
+    await requireBackgroundTab(numericId, {interactive: true});
+    await refuseWhilePaused("tabs.navigate");
     for (const [key, entry] of childSessions) {
       if (entry.tabId === numericId) childSessions.delete(key);
     }
@@ -560,6 +564,9 @@ const commands = {
   // hands the page its own beforeunload behaviour back (`restore_source`).
   async "tabs.quietUnload"({tabId, enabled = true, source, restore_source: restoreSource}) {
     if (enabled === false) return quietUnload.disable(tabId, restoreSource);
+    const tab = await requireBackgroundTab(tabId, {interactive: true});
+    // Keep the site's beforeunload prompts on the tab the person is using.
+    if (tab.active) return {enabled: false};
     return quietUnload.enable(tabId, source);
   },
 
@@ -971,7 +978,7 @@ export async function handleCommand(connection, message) {
     }
     const handler = commands[method];
     if (!handler) throw new Error(`Unknown bridge method: ${method}`);
-    if (method === "tabs.discard" || (method === "tabs.quietUnload" && params.enabled !== false)) {
+    if (method === "tabs.discard") {
       await requireBackgroundTab(params.tabId);
     }
     payload = {result: await handler(params)};
@@ -1100,6 +1107,7 @@ function connectionStatus() {
     default_max_sessions: DEFAULT_MAX_SESSIONS,
     max_sessions_ceiling: MAX_SESSIONS_CEILING,
     presence: presenceEnabled,
+    active_tab_control: activeTabControlState(),
     controlled_tabs: attachedTabs.size,
     next_attempt_at: enabled ? backoff.nextAttemptAt || 0 : 0,
     version: chrome.runtime.getManifest().version,
@@ -1534,11 +1542,11 @@ chrome.runtime.onStartup.addListener(() => {
 // toolbar click. Registering one suppresses the popup in Chrome (the click is
 // delivered here for a reconnect and the panel never opens); the popup itself
 // sends companion.connectNow on boot to keep the click-to-retry-now behaviour.
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const type = message && typeof message === "object" ? message.type : "";
   let operation = null;
   if (type === "companion.status") {
-    operation = loadEnabled().then(() => connectionStatus());
+    operation = Promise.all([loadEnabled(), loadActiveTabControl()]).then(() => connectionStatus());
   } else if (type === "companion.setEnabled") {
     operation = loadEnabled().then(() => setEnabled(message.enabled));
   } else if (type === "companion.connectNow") {
@@ -1558,7 +1566,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   } else if (type === "companion.setPresence") {
     operation = loadEnabled().then(() => setPresence(message.presence));
   } else if (String(type).startsWith("companion.")
-    && (operation = agentMessage(message) || nodeRelay.message(message) || controlMessage(message))) {
+    && (operation = agentMessage(message) || nodeRelay.message(message) || controlMessage(message, sender))) {
     // Agent activity, the Computers tab (nodes.js) and Take over (control.js) from the popup.
   } else {
     return false;

@@ -456,7 +456,14 @@ Under **Settings**:
 | Setting | What it does |
 | --- | --- |
 | **Bridge port** | The loopback port the companion dials, 1024–65535. It must match `WEB_SEARCH_NEO_BRIDGE_PORT` on the server. Applying it stores the value, drops the old socket, and reconnects at once; the port survives a browser restart. A privileged port is refused with the range rather than failing inside a connect nobody is watching. |
+| **Active tab control** | Lets an agent interact with a tab it has claimed while you are viewing it. This preference is off by default and can only be changed from the companion popup. **Take over** still pauses every agent. |
 | **Protocol access** | States what the companion will forward. It is a list, not a passthrough: only the DevTools methods this MCP issues reach the tab. |
+
+On an unpacked installation you control, you can provision **Active tab
+control** by putting `{"active_tab_control": true}` in
+`chrome-extension/control.local.json` and reloading the companion. This local
+file sets the default for the installation. Choosing a value in the popup
+takes priority.
 
 That allowlist is the answer to the obvious question about a companion holding
 `debugger` on your signed-in tabs. Authentication proves a peer knows a
@@ -1104,10 +1111,10 @@ the user needs to open a normal window. Navigation, input, attachment and captur
 leave tab selection and OS focus alone. A discarded tab needs manual selection
 by the user before attachment.
 
-Selecting an agent tab pauses automated input and page scripts for that tab.
-Switch to a different tab to let work continue. Use **Take over** (Alt+Shift+P)
-to pause all agents in the companion. Open a tab yourself from the companion
-panel when you want to inspect it.
+Selecting an agent tab pauses automated input and page scripts for that tab by
+default. Switch tabs to continue, or turn on **Settings → Active tab control**
+in the companion popup to watch the agent work in the tab you are viewing.
+**Take over** (Alt+Shift+P) pauses all agents in either mode.
 
 Foreground requests are disabled by default. To allow a one-shot handoff,
 the computer owner must set `WEB_SEARCH_NEO_ALLOW_FOREGROUND=1` for the

@@ -11,6 +11,7 @@ import {setBadgeOverride} from "./agent-badges.js";
 import {setPausedLook} from "./tab-status.js";
 
 const PAUSE_KEY = "companion_paused_since";
+const ACTIVE_TAB_CONTROL_KEY = "companion_active_tab_control";
 // The manifest command (Alt+Shift+P by default): stop every agent without opening anything.
 const TAKE_OVER_COMMAND = "take-over";
 const PAUSED_BADGE = {
@@ -26,14 +27,53 @@ const ALLOWED_WHILE_PAUSED = new Set([
 ]);
 const storage = () => chrome.storage?.session || chrome.storage?.local;
 
-// A bridge claim coordinates agents. It doesn't give them the selected
-// tab when a person switches to it. Check again on each command, including
-// scripts and frame input, since a gesture can span many async steps.
-export async function requireBackgroundTab(tabId) {
+let activeTabControl = false;
+let activeTabControlLoaded;
+
+export function loadActiveTabControl() {
+  activeTabControlLoaded ??= Promise.resolve(chrome.storage.local.get(ACTIVE_TAB_CONTROL_KEY))
+    .then(async stored => {
+      const saved = stored?.[ACTIVE_TAB_CONTROL_KEY];
+      if (typeof saved === "boolean") {
+        activeTabControl = saved;
+        return;
+      }
+      // Only a file placed in the local extension directory can provision this
+      // default. A choice made in the popup always takes priority.
+      const response = await fetch(chrome.runtime.getURL("control.local.json"));
+      activeTabControl = response.ok && (await response.json()).active_tab_control === true;
+    })
+    .catch(() => { activeTabControl = false; });
+  return activeTabControlLoaded;
+}
+
+export function activeTabControlState() {
+  return activeTabControl;
+}
+
+async function setActiveTabControl(value) {
+  await loadActiveTabControl();
+  const allowed = value === true;
+  if (!allowed) activeTabControl = false;
+  await chrome.storage.local.set({[ACTIVE_TAB_CONTROL_KEY]: allowed});
+  activeTabControl = allowed;
+  return {active_tab_control: activeTabControl};
+}
+
+// Claiming a tab does not grant active-tab control. Check on each command
+// because a gesture can span several steps and the person can change tabs.
+export async function requireBackgroundTab(tabId, {interactive = false} = {}) {
   const tab = await chrome.tabs.get(Number(tabId));
   if (tab.active !== false) {
-    throw new Error("User control: this tab is active. Input stopped. Wait for the user to switch away or use a background tab.");
+    if (interactive) {
+      await loadActiveTabControl();
+      if (activeTabControl && tab.active === true) return tab;
+    }
+    const help = interactive ? "Enable Active tab control in the companion settings or switch away from the tab."
+      : "Switch away from the tab to run this action.";
+    throw new Error(`User control: this tab is active. Input stopped. ${help}`);
   }
+  return tab;
 }
 
 let pausedSince = 0;
@@ -80,8 +120,14 @@ export async function setPaused(value) {
 }
 
 // Popup messages; returns a promise, or null for a type this module does not own.
-export function controlMessage(message) {
+export function controlMessage(message, sender) {
   if (message?.type === "companion.setPaused") return setPaused(Boolean(message.paused));
+  if (message?.type === "companion.setActiveTabControl") {
+    if (sender?.url !== chrome.runtime.getURL("popup.html")) {
+      return Promise.reject(new Error("Active tab control can only be changed in the companion popup."));
+    }
+    return setActiveTabControl(message.active_tab_control);
+  }
   return null;
 }
 

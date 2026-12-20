@@ -42,6 +42,60 @@ def test_every_selector_popup_js_uses_exists_in_popup_html() -> None:
     assert not missing, f"popup.js queries ids popup.html does not render: {missing}"
 
 
+@requires_node
+def test_active_tab_control_requires_popup_consent_and_respects_pause(tmp_path: Path) -> None:
+    source = (EXTENSION_DIR / "control.js").read_text(encoding="utf-8")
+    module = tmp_path / "control.mjs"
+    module.write_text(
+        re.sub(r"^import .*;\n", "", source, flags=re.MULTILINE)
+        .replace("setBadgeOverride(", "void(").replace("setPausedLook(", "void("),
+        encoding="utf-8",
+    )
+    script = """
+import assert from "node:assert/strict";
+const data = {};
+let provisioned = false;
+globalThis.fetch = async url => {
+  assert.equal(url, "chrome-extension://fixture/control.local.json");
+  return {ok: true, json: async () => ({active_tab_control: provisioned})};
+};
+const local = {get: async key => ({[key]: data[key]}), set: async fields => Object.assign(data, fields)};
+globalThis.chrome = {
+  runtime: {getURL: path => "chrome-extension://fixture/" + path},
+  storage: {local},
+  tabs: {get: async id => ({active: id === 1})},
+};
+const control = await import(process.argv[1]);
+const interactive = {interactive: true};
+const permission = {type: "companion.setActiveTabControl", active_tab_control: true};
+const popup = {url: chrome.runtime.getURL("popup.html")};
+await control.requireBackgroundTab(2, interactive);
+await assert.rejects(control.requireBackgroundTab(1, interactive), /tab is active/);
+await assert.rejects(control.controlMessage(permission, {url: "https://example.test/"}), /popup/);
+assert.deepEqual(await control.controlMessage(permission, popup), {active_tab_control: true});
+await control.requireBackgroundTab(1, interactive);
+await assert.rejects(control.requireBackgroundTab(1), /tab is active/);
+await control.setPaused(true);
+await assert.rejects(control.refuseWhilePaused("cdp.send"), /user took over/);
+await control.setPaused(false);
+await control.refuseWhilePaused("cdp.send");
+await control.controlMessage({...permission, active_tab_control: false}, popup);
+await assert.rejects(control.requireBackgroundTab(1, interactive), /tab is active/);
+delete data.companion_active_tab_control;
+provisioned = true;
+const configured = await import(process.argv[1] + "?configured");
+await configured.requireBackgroundTab(1, interactive);
+await configured.controlMessage({...permission, active_tab_control: false}, popup);
+const optedOut = await import(process.argv[1] + "?opted-out");
+await assert.rejects(optedOut.requireBackgroundTab(1, interactive), /tab is active/);
+"""
+    proc = subprocess.run(
+        [NODE, "--input-type=module", "-e", script, module.as_uri()],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
 def test_no_dangling_status_card_reference() -> None:
     # The old name pointed at nothing and threw on every render; the state card
     # is #state-card now, reached only through a defined binding.
