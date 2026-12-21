@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from web_search_neo import virtual_pointer
 from web_search_neo.fetch.safety import download_root
 
 SESSION_FOLDER_MAX_AGE_SECONDS = 7 * 24 * 3600
@@ -231,6 +232,8 @@ def setup_owned(session: Any, session_id: str) -> None:
     rerouted.
     """
     owned = session.profile_mode != "current" and session.owns_browser
+    if owned:
+        virtual_pointer.protect_legacy_tab(session)
     if owned and not session.download_dir and not session.download_routing_error:
         folder = session_download_dir(session_id)
         refused = route_downloads(session.driver, folder)

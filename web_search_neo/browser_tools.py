@@ -36,6 +36,7 @@ from selenium.webdriver.support.ui import Select, WebDriverWait
 
 from web_search_neo import agent_presence, pointer_motion as _pointer_motion, presence_live as _presence_live
 from web_search_neo.actions import pointer_path as _pointer_path
+from web_search_neo import virtual_pointer as _virtual_pointer
 from web_search_neo.presence_targets import remember_click_target as _remember_presence_click_target
 from web_search_neo.chrome_bridge import (
     CHROME_EXTENSION_ID,
@@ -416,6 +417,7 @@ def create_driver(
         "driver", resolved_mode, profile_id, debugger_address
     )
     options = Options()
+    _virtual_pointer.configure(options)
     # Selenium cannot subscribe to CDP events, so console and network history are
     # recovered from Chrome's own logs instead.
     options.set_capability("goog:loggingPrefs", {"browser": "ALL", "performance": "ALL"})
@@ -481,6 +483,7 @@ def create_driver(
                 _browser_available = False
                 _browser_error = _describe_browser_failure(retry_exc)
                 raise WebDriverException(_browser_error) from retry_exc
+        _virtual_pointer.install(driver, attached=mode == "attach")
         if attach_lease is not None:
             service.tab_lease = attach_lease
             launch.pop_all()
@@ -5899,7 +5902,11 @@ def _pointer_dispatch(
         session, requested_action, (start_x, start_y), (finish_x, finish_y), mapping, duration,
         lambda gx, gy: dispatch("mouseMoved", gx, gy, buttons=held_mask),
         glide=selected_coordinate_mode == "absolute" and (approach or (selected_action == "drag" and duration > 0)))
-    if selected_action == "wheel":
+    if unbounded and selected_action == "move" and _virtual_pointer.move(
+        session, mapping.frame, float(x), float(y), held_mask, modifiers
+    ):
+        pass  # Delivered in the game document. CDP would duplicate the move.
+    elif selected_action == "wheel":
         dispatch(
             "mouseWheel",
             start_x,
@@ -6173,6 +6180,7 @@ class _FrameMap:
     page_width: float = 0.0
     page_height: float = 0.0
     flat: bool = True
+    frame: Any = None
     # Asks the top document what it would hit at a page point: None when that is
     # the frame itself, otherwise a name for whatever is in the way. Only a frame
     # has one - without a frame selector the caller is aiming at the page, and
@@ -6267,6 +6275,7 @@ def _frame_map(
         page_height=float(mapped["page_height"]),
         flat=bool(mapped["flat"]),
         hit_test=hit_test,
+        frame=frame,
     )
 
 
@@ -6577,21 +6586,12 @@ def pointer_lock(
                 float(rect["x"]), float(rect["y"])
             )
             for event_type in ("mousePressed", "mouseReleased"):
-                driver.execute_cdp_cmd(
-                    "Input.dispatchMouseEvent",
-                    {
-                        "type": event_type,
-                        "x": click_x,
-                        "y": click_y,
-                        "button": "left",
-                        "buttons": 1 if event_type == "mousePressed" else 0,
-                        "clickCount": 1,
-                    },
-                )
-            # This click is the last thing Chrome saw the mouse do, so it is the
-            # position the first relative move must be measured from.
-            session.pointer_x = click_x
-            session.pointer_y = click_y
+                driver.execute_cdp_cmd("Input.dispatchMouseEvent", {
+                    "type": event_type, "x": click_x, "y": click_y, "button": "left",
+                    "buttons": 1 if event_type == "mousePressed" else 0, "clickCount": 1,
+                })
+            # Measure the first relative move from this click.
+            session.pointer_x, session.pointer_y = click_x, click_y
         _select_frame(driver, frame_selector)
         try:
             if selected_action != "status":

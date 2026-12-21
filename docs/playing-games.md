@@ -481,6 +481,14 @@ few keys at a time. Give the canvas focus first (a click on it, or
 
 ## Pointer lock and first-person controls
 
+On Windows, Web Search Neo emulates pointer lock in dedicated Chrome sessions.
+Even a hidden game can otherwise confine the system cursor. The game receives
+`pointerlockchange` and relative `pointermove` and `mousemove` events inside its
+document, including games in cross-site frames. These movement events are
+synthetic. Games that require `isTrusted` on movement may ignore them. Escape
+or `pointer_lock` with `operation: "release"` ends the lock. The user's own
+Chrome (`profile_mode: "current"`) keeps its native behavior.
+
 ```json
 {
   "actions": [{
