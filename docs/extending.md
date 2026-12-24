@@ -159,10 +159,11 @@ using the decorator is equivalent.
 ## Adding a search provider
 
 `web_search_neo.plugins.register_search_provider(provider)` re-exports
-`web_search_neo.msp_search.register_search_provider`. Pass a `SearchProvider`
-instance with a valid `name`, a `search(query, num, timeout_seconds)` method,
-and a `browser_url(query)` method. Search status, cooldown, caching, and
-fallback routing then include it automatically.
+`web_search_neo.msp_search.register_search_provider`. The built-in provider is
+`chrome` (Google in Chrome). Pass a `SearchProvider` instance with a valid
+`name`, a `search(query, num, timeout_seconds)` method, and a `browser_url(query)`
+method. Search status, cooldown, caching, and fallback routing then include it
+automatically.
 
 For a small function-backed provider, the `FunctionSearchProvider` adapter is
 available in `web_search_neo/msp_search.py`; use it instead of writing a full

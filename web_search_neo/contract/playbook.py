@@ -329,15 +329,15 @@ _SKILL_SECTIONS: dict[str, dict[str, Any]] = {
         "example": {"topic": "browser_tabs", "params": {}},
     },
     "search": {
-        "summary": "Getting current facts with no API key, and reading pages without a browser.",
+        "summary": "Getting current facts with Google in Chrome, and reading pages without a browser.",
         "when": "The task needs information rather than interaction.",
         "steps": [
-            "web_action search with the query. Leave engine at its default (brave), fallback=true, challenge_mode='fallback'.",
+            "web_action search with the query. Leave engine at its default (chrome); it searches Google in Chrome (current Chrome when the companion is connected, otherwise isolated Chrome) and closes its tab. Keep fallback=true and challenge_mode='fallback'.",
             "fetch_text on the promising URLs, or fetch_many for several at once.",
             "fetch_links when the target is a page's outgoing links rather than its prose.",
         ],
         "rules": [
-            "Fallback across engines is automatic; search_status reports availability, latency, and cooldowns.",
+            "Fallback across registered providers is automatic; search_status reports availability, latency, and cooldowns.",
             "result_status says how good the answer is: ok, partial, empty, or off_topic (no row mentions the query). unreliable_engines names engines that keep answering nothing where others find hits; they are tried last.",
             "challenge_mode='manual' hands a visible browser to the user for up to three minutes. The server never solves a CAPTCHA by itself.",
             "Plain http:// to a public host is refused; use https. Loopback and private addresses stay reachable.",
@@ -348,7 +348,7 @@ _SKILL_SECTIONS: dict[str, dict[str, Any]] = {
         ],
         "example": {
             "actions": [
-                {"action": "search", "query": "mcp browser automation", "engine": "brave"}
+                {"action": "search", "query": "mcp browser automation", "engine": "chrome"}
             ]
         },
     },

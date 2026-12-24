@@ -66,7 +66,7 @@ _EXAMPLES = {
             {
                 "action": "search",
                 "query": "free browser automation MCP",
-                "engine": "brave",
+                "engine": "chrome",
                 "fallback": True,
             }
         ]

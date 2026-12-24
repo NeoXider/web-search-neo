@@ -35,72 +35,6 @@ def _provider(name, fn):
     )
 
 
-def test_ddgs_provider_normalizes_results_and_passes_backend(monkeypatch):
-    calls = []
-
-    class FakeDDGS:
-        def __init__(self, **kwargs):
-            calls.append(("init", kwargs))
-
-        def text(self, query, **kwargs):
-            calls.append((query, kwargs))
-            return [{"title": "  Unity   job ", "href": "https://jobs.test/1", "body": " Great\nrole "}]
-
-    monkeypatch.setattr(msp_search, "DDGS", FakeDDGS)
-    provider = msp_search.DdgsSearchProvider(
-        "test", "test-backend", "https://search.test/?q={query}"
-    )
-
-    assert provider.search("unity", 3, 4.2) == [
-        {"title": "Unity job", "url": "https://jobs.test/1", "snippet": "Great role"}
-    ]
-    assert calls[1][1]["backend"] == "test-backend"
-    assert calls[1][1]["max_results"] == 3
-
-
-def test_ddgs_provider_classifies_captcha(monkeypatch):
-    class FakeDDGS:
-        def __init__(self, **_kwargs):
-            pass
-
-        def text(self, *_args, **_kwargs):
-            raise RuntimeError("HTTP 429 CAPTCHA required")
-
-    monkeypatch.setattr(msp_search, "DDGS", FakeDDGS)
-    provider = msp_search.DdgsSearchProvider("test", "test", "https://x/?q={query}")
-    with pytest.raises(msp_search.SearchProviderError) as error:
-        provider.search("query", 1, 2)
-    assert error.value.kind == "challenge"
-
-
-def test_ddgs_no_results_signal_is_an_empty_answer_not_a_challenge(monkeypatch):
-    """ddgs reports "nothing matched" by raising; that is an answer, not a failure."""
-
-    class FakeDDGS:
-        def __init__(self, **_kwargs):
-            pass
-
-        def text(self, *_args, **_kwargs):
-            raise RuntimeError("No results found.")
-
-    monkeypatch.setattr(msp_search, "DDGS", FakeDDGS)
-    provider = msp_search.DdgsSearchProvider("test", "test", "https://x/?q={query}")
-    assert provider.search("common query", 1, 2) == []
-
-
-def test_ddgs_provider_returns_empty_list_when_the_backend_has_no_hits(monkeypatch):
-    class FakeDDGS:
-        def __init__(self, **_kwargs):
-            pass
-
-        def text(self, *_args, **_kwargs):
-            return []
-
-    monkeypatch.setattr(msp_search, "DDGS", FakeDDGS)
-    provider = msp_search.DdgsSearchProvider("test", "test", "https://x/?q={query}")
-    assert provider.search("zzqxv obscure phrase", 5, 2) == []
-
-
 @pytest.mark.parametrize(
     ("message", "expected"),
     [
@@ -132,44 +66,6 @@ def test_transport_failures_outrank_challenge_tokens_by_exception_type():
         pass
 
     assert msp_search.classify_provider_error(RatelimitException("slow down")) == "challenge"
-
-
-def test_bing_html_provider_parses_real_bing_markup(monkeypatch):
-    class Response:
-        text = """
-        <ol id="b_results"><li class="b_algo">
-          <h2><a href="https://example.test/result"> Example result </a></h2>
-          <div class="b_caption"><p> Useful snippet </p></div>
-        </li></ol>
-        """
-
-    monkeypatch.setattr(msp_search, "request", lambda *_args, **_kwargs: Response())
-    provider = msp_search.BingHtmlSearchProvider()
-    assert provider.search("query", 5, 2) == [
-        {
-            "title": "Example result",
-            "url": "https://example.test/result",
-            "snippet": "Useful snippet",
-        }
-    ]
-
-
-def test_bing_html_provider_reports_no_hits_as_an_empty_answer(monkeypatch):
-    class Response:
-        text = '<ol id="b_results"><li class="b_no">No results found</li></ol>'
-
-    monkeypatch.setattr(msp_search, "request", lambda *_args, **_kwargs: Response())
-    assert msp_search.BingHtmlSearchProvider().search("zzqxv obscure phrase", 5, 2) == []
-
-
-def test_bing_html_provider_reports_challenge_instead_of_false_availability(monkeypatch):
-    class Response:
-        text = '<div id="b_captcha">Please solve the challenge below</div>'
-
-    monkeypatch.setattr(msp_search, "request", lambda *_args, **_kwargs: Response())
-    with pytest.raises(msp_search.SearchProviderError) as error:
-        msp_search.BingHtmlSearchProvider().search("query", 1, 2)
-    assert error.value.kind == "challenge"
 
 
 def test_search_defaults_to_duckduckgo_and_falls_back(monkeypatch):
@@ -293,8 +189,7 @@ def test_search_validates_query_and_engine():
 
 def test_status_without_live_check_lists_provider_registry():
     status = msp_search.get_search_engines_status(check_live=False)
-    # 1.19: brave, the engine that answers; duckduckgo came back empty for everything.
-    assert status["default_engine"] == "brave" == msp_search.ENGINE_ORDER[0]
+    assert status["default_engine"] == "chrome" == msp_search.ENGINE_ORDER[0]
     assert status["configured"] == list(msp_search.ENGINE_ORDER)
     assert all(item["state"] == "configured" for item in status["engines"])
 
@@ -507,17 +402,6 @@ def test_new_provider_registration_updates_dispatch_and_invalidates_status(monke
 
 
 # ------------------------------------------------ 1.19: honest engines
-
-
-def test_bing_tracking_links_are_unwrapped():
-    from web_search_neo.search_quality import unwrap_bing
-    import base64
-
-    target = "https://docs.python.org/3/library/asyncio.html"
-    token = "a1" + base64.urlsafe_b64encode(target.encode()).decode().rstrip("=")
-    assert unwrap_bing(f"https://www.bing.com/ck/a?!&&p=abc&u={token}&ntb=1") == target
-    assert unwrap_bing("https://example.com/ck/a?u=a1xyz") == "https://example.com/ck/a?u=a1xyz"
-    assert unwrap_bing("https://www.bing.com/ck/a?u=zz") == "https://www.bing.com/ck/a?u=zz"
 
 
 def test_off_topic_rows_are_skipped_for_an_engine_that_answers(monkeypatch):

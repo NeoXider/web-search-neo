@@ -65,7 +65,7 @@ def browser_summary() -> dict[str, Any]:
                        browser=browser.get("name"),
                        extension_version=browser.get("extension_version"),
                        agents=daemon.get("clients"), tabs_claimed=len(daemon.get("claims") or []))
-    except Exception as exc:  # a node without Chrome still answers fetch/search calls
+    except Exception as exc:  # a node without Chrome still answers fetch and status calls
         summary.update(companion_connected=False, error=f"{type(exc).__name__}: {exc}")
     try:
         sessions = browser_tools.sessions_overview()
@@ -327,7 +327,7 @@ def serve(arguments: list[str]) -> int:
     threading.Thread(target=loop.run_forever, name="wsn-node-loop", daemon=True).start()
     try:
         browser_tools.start_current_chrome_bridge()
-    except Exception as exc:  # fetch and search still work without a browser
+    except Exception as exc:  # fetch and status still work without a browser
         LOGGER.warning("Node starts without the Chrome bridge: %s: %s", type(exc).__name__, exc)
     server = NodeServer(call=node_call(loop), info=local_status, key=key, name=config.node_name(),
                         version=_version(), host=config.listen_host(), port=config.listen_port(),

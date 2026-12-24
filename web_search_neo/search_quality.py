@@ -1,36 +1,16 @@
-"""Judging what a search engine answered: tracking links and off-topic rows.
+"""Judging what a search provider answered: relevance and off-topic rows.
 
-Two engines answered in ways that looked like success and were not. Bing wraps
-every result in a ``bing.com/ck/a`` redirect, so the caller got click-tracking
-links instead of the pages; and for some queries (Cyrillic ones reliably) Bing
-serves a page of rows about something else entirely. ``unwrap_bing`` recovers the
-real URL, and ``relevance`` counts how many rows mention the query at all, so
-the search loop can treat an all-off-topic answer like an empty one and ask the
-next engine, saying so in the response instead of passing the rows on.
+Some providers answer a query with rows about something else entirely (Cyrillic
+queries are a common trigger). ``relevance`` counts how many rows mention the
+query at all, so the search loop can treat an all-off-topic answer like an empty
+one and ask the next provider, saying so in the response instead of passing the
+rows on.
 """
 from __future__ import annotations
 
-import base64
 import re
-from urllib.parse import parse_qs, urlparse
 
 _WORD = re.compile(r"\w{3,}", re.UNICODE)
-
-
-def unwrap_bing(url: str) -> str:
-    """The page behind a ``bing.com/ck/a?...&u=a1<base64url>`` link; others unchanged."""
-    parsed = urlparse(url)
-    if not parsed.netloc.endswith("bing.com") or not parsed.path.startswith("/ck/"):
-        return url
-    token = (parse_qs(parsed.query).get("u") or [""])[0]
-    if not token.startswith("a1"):
-        return url
-    payload = token[2:] + "=" * (-len(token[2:]) % 4)
-    try:
-        target = base64.urlsafe_b64decode(payload).decode("utf-8")
-    except (ValueError, UnicodeDecodeError):
-        return url
-    return target if target.startswith(("http://", "https://")) else url
 
 
 def query_stems(query: str) -> list[str]:
@@ -59,12 +39,10 @@ def off_topic(query: str, results: list[dict[str, str]]) -> bool:
 
 # ------------------------------------------------ Cyrillic fallback
 #
-# WHY this lives here: the engines that answer reliably in Cyrillic are the ones
-# this server cannot reach (yandex is on SmartCaptcha, google is DNS-cut), and
-# the engines that do answer (brave, yahoo, bing) mix Cyrillic words up. A
-# best-effort transliteration is the cheap bridge between the two: it keeps the
-# words recognizable to an engine that indexes Latin, and it is only ever a
-# FALLBACK - an operator who can write the query in Latin or English should.
+# WHY this lives here: a provider can mangle Cyrillic words or return mostly
+# unrelated indexed pages. A best-effort transliteration is the cheap bridge: it
+# keeps the words recognizable to a provider that indexes Latin, and it is only
+# ever a FALLBACK - an operator who can write the query in Latin or English should.
 
 CYRILLIC_RANGES = ((0x0400, 0x048F), (0x0490, 0x04FF))
 TRANSLIT_MAP = {

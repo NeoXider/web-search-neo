@@ -46,7 +46,8 @@ LEGACY_MAX_LINES = {
     # which also holds the script-layer checks; the runner is macro_flow.py, expressions
     # macro_expr.py, background jobs macro_jobs.py. What stayed here is the op routing.
     # Lowered 2506 -> 2503 (2026-10-24, jobs/schedules/ask): the script ops route to macro_ops.py.
-    "web_search_neo/main.py": 2500,
+    # Lowered 2500 -> 2485 (2026-12-25, 1.35.0): legacy search MCP tools removed.
+    "web_search_neo/main.py": 2485,
     # Raised 2681 -> 2686 for the aria-hidden majority hint in page_text exclusions.
     # Raised 2686 -> 2703 (2026-10-24, find for agents): the query reading and the fact
     # answer live in perception/find_terms.py; this file carries the hooks, the two
@@ -75,10 +76,9 @@ LEGACY_MAX_LINES = {
     # where it runs once per tab however many commands ask at once.
     # Lowered 1689 -> 1624 (1.31.1): the tab and tab-group helpers moved to tab-groups.js, which
     # paid for the beforeunload wiring (quiet-unload.js holds the logic).
-    # Raised 1592 -> 1603 (2026-12-09): 1600 already since the toolbar-click popup fix (9b64e0f,
-    # ratchet not updated then); +1 Runtime.terminateExecution in ALLOWED_CDP_METHODS, +2 the
-    # import and spread of tab-discard.js, which holds the tabs.discard command.
-    "chrome-extension/service-worker.js": 1592,
+    # Corrected 1592 -> 1600 (2026-12-25, 1.35.0): the file has been 1600 lines since
+    # the toolbar-click popup fix (9b64e0f); the policy value was stale.
+    "chrome-extension/service-worker.js": 1600,
     # Lowered 1163 -> 1162 (2026-10-21): the popup's nodes frames are answered by
     # node_link.py; the one-line hello_ack freed the room for that branch and for
     # the one call that starts this computer's node when the companion connects.

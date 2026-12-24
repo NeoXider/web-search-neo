@@ -1,4 +1,11 @@
-"""Extensible, API-key-free metasearch with caching and provider cooldowns."""
+"""Extensible, API-key-free metasearch with caching and provider cooldowns.
+
+Search runs in Chrome: the default provider opens Google in the user's own
+Chrome (through the companion bridge when connected, otherwise a temporary
+automation browser), reads the results straight from the rendered page and
+closes the tab it opened. Other providers can still be added through
+``register_search_provider``.
+"""
 
 from __future__ import annotations
 
@@ -9,22 +16,22 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import copy
 import math
-import os
 import re
 import threading
 import time
+import uuid
 from urllib.parse import quote_plus
 
-from bs4 import BeautifulSoup
-from ddgs import DDGS
+from web_search_neo.search_quality import has_cyrillic, off_topic, transliterate
+from web_search_neo.chrome_search_script import (
+    CHROME_SEARCH_SCRIPT as _CHROME_SEARCH_SCRIPT,
+)
+from web_search_neo.web_client import clamp_timeout
 
-from web_search_neo.search_quality import has_cyrillic, off_topic, transliterate, unwrap_bing
-from web_search_neo.web_client import clamp_timeout, request
 
-
-# brave: the one keyless engine that answered every probe in the 1.19 audit;
-# duckduckgo/mojeek/startpage (via ddgs) came back empty for every query.
-DEFAULT_ENGINE = "brave"
+# Chrome via Google is the only built-in route. Plugins can still register
+# their own engine through register_search_provider.
+DEFAULT_ENGINE = "chrome"
 # An engine that answered "nothing" this many times in a row while a later
 # engine had hits is tried last on fallback and named in unreliable_engines.
 UNRELIABLE_AFTER_MISSES = 2
@@ -46,9 +53,8 @@ class SearchProviderError(RuntimeError):
         self.kind = kind
 
 
-# "Nothing matched" is an answer, not a failure: ddgs reports it by raising
-# DDGSException("No results found.") when no backend produced a row and no
-# backend reported an error either.
+# "Nothing matched" is an answer, not a failure: some providers report it by
+# raising an exception whose whole message is "No results found."
 _EMPTY_ANSWER_RE = re.compile(r"^\W*no results(?: found)?\W*$", re.IGNORECASE)
 
 # A status code only counts when it is written as one. Matching the bare digits
@@ -128,6 +134,9 @@ class SearchProvider(ABC):
     """Implement this small interface and register the instance to add an engine."""
 
     name: str
+    # A provider may need longer than the default cap (a real browser does);
+    # search_web() still bounds it by the overall deadline.
+    max_attempt_seconds: float = MAX_PROVIDER_ATTEMPT_SECONDS
 
     @abstractmethod
     def search(
@@ -146,7 +155,7 @@ class FunctionSearchProvider(SearchProvider):
 
     name: str
     implementation: object
-    url_template: str = "https://duckduckgo.com/?q={query}"
+    url_template: str = "https://www.google.com/search?q={query}"
 
     def search(
         self, query: str, num: int, timeout_seconds: float
@@ -157,120 +166,94 @@ class FunctionSearchProvider(SearchProvider):
         return self.url_template.format(query=quote_plus(query))
 
 
-@dataclass(frozen=True)
-class DdgsSearchProvider(SearchProvider):
-    """Adapter over the maintained DDGS metasearch transport."""
+class ChromeSearchProvider(SearchProvider):
+    """Search Google in Chrome and read the rendered results from the page."""
 
-    name: str
-    backend: str
-    url_template: str
+    name = "chrome"
+    max_attempt_seconds = 30.0
+
+    def _search_url(self, query: str, num: int) -> str:
+        limit = min(max(int(num), 1), 20)
+        return f"https://www.google.com/search?q={quote_plus(query)}&num={limit}"
 
     def search(
         self, query: str, num: int, timeout_seconds: float
     ) -> list[SearchResult]:
-        proxy = os.getenv("WEB_SEARCH_NEO_PROXY") or None
-        region = os.getenv("WEB_SEARCH_NEO_REGION", "us-en")
+        from web_search_neo import browser_tools
+
+        timeout_seconds = max(1.0, float(timeout_seconds))
+        deadline = time.monotonic() + timeout_seconds
+        session_id = f"wsn-search-{uuid.uuid4().hex[:10]}"
+        limit = min(max(int(num), 1), 20)
         try:
-            raw = DDGS(
-                proxy=proxy,
-                timeout=max(1, int(math.ceil(timeout_seconds))),
-            ).text(
-                query,
-                region=region,
-                safesearch="moderate",
-                max_results=num,
-                backend=self.backend,
+            opened = browser_tools.open_page(
+                self._search_url(query, num),
+                session_id=session_id,
+                width=1366,
+                height=900,
+                timeout_seconds=timeout_seconds,
+                profile_mode="auto",
+                label_tab=False,
             )
+            if opened.get("challenge_detected") or opened.get("challenge"):
+                raise SearchProviderError(
+                    "Google returned a human verification challenge", "challenge"
+                )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SearchProviderError("Chrome search timed out", "timeout")
+            answer = browser_tools.execute_js(
+                _CHROME_SEARCH_SCRIPT,
+                args=[limit],
+                session_id=session_id,
+                timeout_seconds=max(1.0, remaining),
+            )
+            if not answer.get("success"):
+                message = str(answer.get("error") or "Chrome search script failed")
+                kind = "challenge" if answer.get("challenge_detected") else classify_provider_error(
+                    RuntimeError(message)
+                )
+                raise SearchProviderError(message, kind)
+            value = answer.get("value")
+            if not isinstance(value, dict):
+                raise SearchProviderError(
+                    "Chrome search script returned an unexpected result", "provider_error"
+                )
+            if value.get("challenge"):
+                raise SearchProviderError(
+                    str(value.get("reason") or "Google returned a human verification challenge"),
+                    "challenge",
+                )
+            results: list[SearchResult] = []
+            for item in value.get("results") or []:
+                if not isinstance(item, dict):
+                    continue
+                title = " ".join(str(item.get("title") or "").split())
+                url = str(item.get("url") or "").strip()
+                if not title or not url.startswith(("http://", "https://")):
+                    continue
+                results.append(
+                    {
+                        "title": title,
+                        "url": url,
+                        "snippet": " ".join(str(item.get("snippet") or "").split()),
+                    }
+                )
+                if len(results) >= limit:
+                    break
+            return results
+        except SearchProviderError:
+            raise
         except Exception as exc:
-            kind = classify_provider_error(exc)
-            if kind == "empty":
-                # The backend answered: this query simply has no hits.
-                return []
-            raise SearchProviderError(str(exc) or type(exc).__name__, kind) from exc
-
-        results: list[SearchResult] = []
-        for item in raw or []:
-            url = str(item.get("href") or item.get("url") or "").strip()
-            title = " ".join(str(item.get("title") or "").split())
-            if not url or not title:
-                continue
-            results.append(
-                {
-                    "title": title,
-                    "url": url,
-                    "snippet": " ".join(
-                        str(item.get("body") or item.get("snippet") or "").split()
-                    ),
-                }
-            )
-            if len(results) >= num:
-                break
-        # An empty list is an answer ("no hits"), never a provider failure.
-        return results
+            raise SearchProviderError(str(exc) or type(exc).__name__, classify_provider_error(exc)) from exc
+        finally:
+            try:
+                browser_tools.close_session(session_id)
+            except Exception:
+                pass
 
     def browser_url(self, query: str) -> str:
-        return self.url_template.format(query=quote_plus(query))
-
-
-@dataclass(frozen=True)
-class BingHtmlSearchProvider(SearchProvider):
-    """Use Bing's public HTML route without pretending another backend is Bing."""
-
-    name: str = "bing"
-
-    def search(
-        self, query: str, num: int, timeout_seconds: float
-    ) -> list[SearchResult]:
-        response = request(
-            "https://www.bing.com/search",
-            timeout_seconds=timeout_seconds,
-            max_response_bytes=2_000_000,
-            params={"q": query, "count": min(max(num, 1), 20)},
-        )
-        body = response.text
-        cut = getattr(response, "wsn_truncated", False) is True  # said on every row, never silent
-        lower = body.lower()
-        if any(
-            marker in lower
-            for marker in (
-                "b_captcha",
-                "captcha challenge",
-                "please solve the challenge below",
-                "verify you are human",
-                "unusual traffic",
-            )
-        ):
-            raise SearchProviderError("Bing returned a human verification challenge", "challenge")
-        soup = BeautifulSoup(body, "html.parser")
-        results: list[SearchResult] = []
-        for item in soup.select("li.b_algo"):
-            anchor = item.select_one("h2 a[href]")
-            if anchor is None:
-                continue
-            url = unwrap_bing(str(anchor.get("href") or "").strip())  # not the ck/a tracker
-            title = " ".join(anchor.get_text(" ", strip=True).split())
-            if not url.startswith(("http://", "https://")) or not title:
-                continue
-            snippet_node = item.select_one(".b_caption p") or item.select_one("p")
-            results.append(
-                {
-                    "title": title,
-                    "url": url,
-                    "snippet": " ".join(
-                        snippet_node.get_text(" ", strip=True).split()
-                        if snippet_node is not None
-                        else ""
-                    ),
-                    **({"page_cut_at_bytes": str(len(response.content or b""))} if cut else {}),
-                }
-            )
-            if len(results) >= num:
-                break
-        # Bing answered without a challenge page; zero rows means zero hits.
-        return results
-
-    def browser_url(self, query: str) -> str:
-        return f"https://www.bing.com/search?q={quote_plus(query)}"
+        return f"https://www.google.com/search?q={quote_plus(query)}"
 
 
 SEARCH_PROVIDERS: dict[str, SearchProvider] = {}
@@ -297,19 +280,11 @@ def register_search_provider(provider: SearchProvider) -> None:
         _status_cache = None
 
 
-for _provider in (
-    DdgsSearchProvider("brave", "brave", "https://search.brave.com/search?q={query}"),
-    DdgsSearchProvider("duckduckgo", "duckduckgo", "https://duckduckgo.com/?q={query}"),
-    DdgsSearchProvider("yahoo", "yahoo", "https://search.yahoo.com/search?p={query}"),
-    BingHtmlSearchProvider(),
-    DdgsSearchProvider("mojeek", "mojeek", "https://www.mojeek.com/search?q={query}"),
-    DdgsSearchProvider("startpage", "startpage", "https://www.startpage.com/do/search?q={query}"),
-):
-    register_search_provider(_provider)
+register_search_provider(ChromeSearchProvider())
 
 
 def default_engine() -> str:
-    """The first registered engine (brave unless the order was changed)."""
+    """The first registered engine (Chrome unless the order was changed)."""
     return ENGINE_ORDER[0] if ENGINE_ORDER else DEFAULT_ENGINE
 
 
@@ -361,6 +336,12 @@ def _cooldown_remaining(name: str) -> int:
     return max(0, math.ceil(until - time.monotonic()))
 
 
+def _attempt_timeout(name: str, budget: float) -> float:
+    provider = SEARCH_PROVIDERS.get(name)
+    ceiling = float(getattr(provider, "max_attempt_seconds", MAX_PROVIDER_ATTEMPT_SECONDS))
+    return max(1.0, min(ceiling, budget))
+
+
 def _call_provider(
     name: str,
     query: str,
@@ -375,7 +356,8 @@ def _call_provider(
     search just set.
     """
     provider = SEARCH_PROVIDERS[name]
-    lock = _provider_locks[name]
+    with _runtime_lock:
+        lock = _provider_locks.setdefault(name, threading.Lock())
     with lock:
         since = time.monotonic() - _provider_last_request.get(name, 0.0)
         if since < MIN_PROVIDER_INTERVAL_SECONDS:
@@ -525,7 +507,7 @@ def search_web(
     timeout_seconds: float = 10.0,
     fresh: bool = False,
 ) -> dict:
-    """Search with Brave by default, skipping challenged providers on cooldown.
+    """Search with Chrome by default, skipping challenged providers on cooldown.
 
     A provider that answers "no hits" is not a failed provider: the answer is
     passed on as a successful, empty result set (``result_status`` says
@@ -589,7 +571,7 @@ def search_web(
                 recoveries.append(_recovery(candidate, query))
             continue
         try:
-            attempt_timeout = max(1.0, min(MAX_PROVIDER_ATTEMPT_SECONDS, budget))
+            attempt_timeout = _attempt_timeout(candidate, budget)
             results = _call_provider(candidate, query, num, attempt_timeout)
         except Exception as exc:
             kind = _error_kind(exc)
@@ -697,7 +679,7 @@ def _transliteration_attempt(
         try:
             results = _call_provider(
                 candidate, latin, num,
-                max(1.0, min(MAX_PROVIDER_ATTEMPT_SECONDS, deadline - time.monotonic())),
+                _attempt_timeout(candidate, deadline - time.monotonic()),
             )
         except Exception:
             continue
@@ -776,22 +758,3 @@ def _successful_search(
             while len(_search_cache) > 64:
                 _search_cache.popitem(last=False)
     return response
-
-
-def _search_one(name: str, query: str, num: int, timeout_seconds: float) -> list[SearchResult]:
-    return _call_provider(name, query, max(1, min(int(num), 20)), timeout_seconds)
-
-
-def search_duckduckgo(query: str, num: int = 5, timeout_seconds: float = 10.0) -> list[SearchResult]:
-    return _search_one("duckduckgo", query, num, timeout_seconds)
-
-
-def search_bing(query: str, num: int = 5, timeout_seconds: float = 10.0) -> list[SearchResult]:
-    return _search_one("bing", query, num, timeout_seconds)
-
-
-def search_yandex(query: str, num: int = 5, timeout_seconds: float = 10.0) -> list[SearchResult]:
-    raise SearchProviderError(
-        "Yandex is not enabled because it consistently requires SmartCaptcha; use search_web fallback providers",
-        "challenge",
-    )

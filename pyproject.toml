@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "web-search-neo"
-version = "1.34.0"
+version = "1.35.0"
 description = "Free API-keyless web search and visible Chrome automation for AI agents over MCP."
 readme = "README.md"
 requires-python = ">=3.10,<3.14"
@@ -12,7 +12,6 @@ license = { text = "MIT" }
 dependencies = [
     "mcp>=1.29,<2",
     "pydantic-settings>=2.14,<2.15",
-    "ddgs>=9.14,<10",
     "requests>=2.32,<3",
     "beautifulsoup4>=4.13,<5",
     "selenium>=4.34,<5",

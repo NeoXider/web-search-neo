@@ -20,7 +20,7 @@ _INFO_TOPICS = {
     "screen_state": "What's on screen now: title, focused control, open modals with text and buttons.",
     "browser_status": "Chrome health and session inventory. Alias status.",
     "browser_tabs": "Tabs open in the user's Chrome, with ids and groups.",
-    "search_status": "Search providers, live availability, latency, cooldowns.",
+    "search_status": "Chrome/Google search provider, live availability, latency, cooldowns.",
     "nodes": "This PC's IP/location and other computers (node=<name>).",
 }
 

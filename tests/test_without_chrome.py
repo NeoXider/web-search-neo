@@ -1,7 +1,7 @@
 """A machine without Chrome must still be a useful server.
 
-Search, HTTP fetches, and the discovery topics never needed a browser. Only the
-browser actions should fail, and they should say so in a way that tells the
+HTTP fetches and the discovery topics never needed a browser. Search and the
+browser actions need Chrome and should fail with a clear message that tells the
 caller what still works instead of leaking Selenium's own doubled message.
 """
 
@@ -50,13 +50,13 @@ def no_chrome(monkeypatch):
     yield
 
 
-def test_search_and_discovery_topics_do_not_need_a_browser(no_chrome):
+def test_discovery_topics_do_not_need_a_browser(no_chrome):
     document = asyncio.run(main.web_info())
     assert document["public_tools"] == ["web_info", "web_action"]
     assert json.dumps(document)
 
     status = asyncio.run(main.web_info("search_status", {"check_live": False}))
-    assert status["configured"]
+    assert status["configured"] == ["chrome"]
 
     contract = asyncio.run(main.web_info("capabilities"))
     assert "time" not in contract["info_topics"]
@@ -78,15 +78,15 @@ def test_fetch_actions_do_not_need_a_browser(no_chrome, local_site):
     assert result["results"][1]["data"]
 
 
-def test_search_still_runs_without_a_browser(no_chrome, monkeypatch):
+def test_plugin_search_provider_runs_without_a_browser(no_chrome, monkeypatch):
     from web_search_neo import msp_search
 
-    monkeypatch.setattr(msp_search, "ENGINE_ORDER", ["duckduckgo"])
+    monkeypatch.setattr(msp_search, "ENGINE_ORDER", ["plugin_search"])
     monkeypatch.setitem(
         msp_search.SEARCH_PROVIDERS,
-        "duckduckgo",
+        "plugin_search",
         msp_search.FunctionSearchProvider(
-            "duckduckgo",
+            "plugin_search",
             lambda *_args: [{"title": "T", "url": "https://example.test", "snippet": "s"}],
             "https://example.test/?q={query}",
         ),
@@ -94,6 +94,16 @@ def test_search_still_runs_without_a_browser(no_chrome, monkeypatch):
     result = asyncio.run(main.web_action([{"action": "search", "query": "anything"}]))
     assert result["success"] is True, result
     assert result["results"][0]["data"]["results"]
+
+
+def test_default_chrome_search_fails_helpfully_without_a_browser(no_chrome):
+    from web_search_neo import msp_search
+
+    response = msp_search.search_web("anything", fallback=False)
+    assert response["success"] is False
+    assert response["engine_used"] is None
+    assert response["engines_without_results"] == []
+    assert response["errors"]["chrome"]["kind"] == "provider_error"
 
 
 def test_opening_a_page_explains_the_missing_browser(no_chrome):
@@ -114,7 +124,7 @@ def test_opening_a_page_explains_the_missing_browser(no_chrome):
     assert "Chrome is unavailable" in error
     assert "not found on this machine" in error
     # The caller must learn what still works, not just that something broke.
-    assert "search" in error and "fetch_text" in error
+    assert "search_web" in error and "fetch_text" in error
     # Selenium's raw text doubles its own prefix; that must not reach the caller.
     assert "Message: Message:" not in error
 

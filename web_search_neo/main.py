@@ -32,7 +32,7 @@ from web_search_neo.fetch import content as fetch_content
 from web_search_neo import dispatch
 
 
-__version__ = "1.34.0"
+__version__ = "1.35.0"
 
 log = configure_server_log()  # per-user state dir; see log_setup.py
 
@@ -40,8 +40,9 @@ log = configure_server_log()  # per-user state dir; see log_setup.py
 mcp = FastMCP(
     "Web Search Neo",
     instructions=(
-        "Free web search and browser automation without API keys. Brave is the "
-        "default search engine. Open a browser page before inspecting, filling, clicking, "
+        "Free web search and browser automation without API keys. Search runs in "
+        "Chrome through Google (the user's Chrome when the companion is connected, "
+        "otherwise an isolated browser); Chrome is required. Open a browser page before inspecting, filling, clicking, "
         "submitting, or capturing it; reuse the same session_id for subsequent actions. "
         "For canvas/WebGL games use browser_game_probe, browser_pointer, "
         "browser_press_keys, browser_input_batch, and browser_render_control. "
@@ -178,7 +179,7 @@ async def get_search_engines_status(
     timeout_seconds: float = 6.0,
     force_refresh: bool = False,
 ) -> dict:
-    """List search engines and optionally check their live availability in parallel."""
+    """List search providers (chrome by default) and optionally check their live availability in parallel."""
     return await asyncio.to_thread(
         msp_search.get_search_engines_status,
         check_live,
@@ -198,7 +199,7 @@ async def search_web(
     challenge_mode: Literal["fallback", "manual"] = "fallback",
     manual_timeout_seconds: float = 180.0,
 ) -> dict:
-    """Search (engine default: brave) with fallback, or a three-minute manual challenge handoff."""
+    """Search in Chrome via Google (engine default: chrome) with fallback, or a three-minute manual challenge handoff."""
     if challenge_mode not in {"fallback", "manual"}:
         raise ValueError("challenge_mode must be 'fallback' or 'manual'")
     if challenge_mode == "fallback":
@@ -355,22 +356,6 @@ async def search_web(
         "outcome": "fallback_after_manual_timeout",
         "manual_challenge": manual,
     }
-
-
-@mcp.tool()
-async def search_duckduckgo(query: str, num: int = 5) -> list[dict[str, str]]:
-    """Compatibility tool: search DuckDuckGo without browser startup."""
-    return await asyncio.to_thread(
-        msp_search.search_duckduckgo, query, max(1, min(int(num), 20))
-    )
-
-
-@mcp.tool()
-async def search_bing(query: str, num: int = 5) -> list[dict[str, str]]:
-    """Search Bing without an API key or browser startup."""
-    return await asyncio.to_thread(
-        msp_search.search_bing, query, max(1, min(int(num), 20))
-    )
 
 
 @mcp.tool()
@@ -1911,7 +1896,7 @@ def _action(name: str, handler: Any, group: str, summary: str) -> ActionSpec:
 _ACTIONS: dict[str, ActionSpec] = {
     spec.name: spec
     for spec in (
-        _action("search", search_web, "search", "Web search with automatic multi-engine fallback."),
+        _action("search", search_web, "search", "Web search in Chrome via Google."),
         _action(
             "fetch_text", fetch_url_text, "fetch", "Read one page as text without opening a browser."
         ),

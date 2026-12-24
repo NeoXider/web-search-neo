@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.35.0
+
+- Search now runs in Chrome through Google. The built-in `chrome` provider opens a search tab (your current Chrome when the companion is connected, otherwise an isolated Chrome), reads the rendered results, and closes the tab. `search_web` defaults to `chrome`; `search_status` reports it like any other provider.
+- Removed the old DDGS/Brave/Yahoo/Bing/Mojeek/Startpage/Bing-HTML providers, legacy `search_duckduckgo`/`search_bing`/`search_yandex` helpers and MCP tools, and the `ddgs` dependency. The plugin search-provider seam (`register_search_provider`, `FunctionSearchProvider`) remains available for custom engines.
+- Clearer browser guidance: browser actions and search require Chrome; `fetch_text`, `fetch_links`, `fetch_many` and the `search_status` and time topics still work without a browser.
+
 ## 1.34.0
 
 - Keep the selected Chrome tab under user control. The companion checks the target before input, scripts, navigation and close operations. Switch away to continue background work.

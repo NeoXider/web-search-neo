@@ -2,9 +2,9 @@
 
 Three live sessions taught this file what it knows:
 
-- Cyrillic queries come back as junk from most engines (Latin ones work through
-  the brave/yahoo fallback), so the search side transliterates as a last try;
-  operators should still feed it Latin or English first when they can.
+- Cyrillic queries can come back as junk from some search providers, so the
+  search side keeps a transliteration fallback as a last try; operators should
+  still feed it Latin or English first when they can.
 - Direct fetches to google.com, duckduckgo.com and wikipedia.org are cut at the
   network level here (DNS), so their content is reached through a search engine.
 - tips.gg answers a plain fetch with 403 (it wants browser-like headers),

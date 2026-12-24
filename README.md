@@ -20,7 +20,7 @@ look, `web_action` to act — and behind them nine capabilities:
 
 | Capability | What it is |
 | --- | --- |
-| **Search** | Text search with automatic fallback across independent engines. No paid API, no provider key. |
+| **Search** | Google results in Chrome — the user's signed-in Chrome when the companion is connected, otherwise an isolated Chrome. No paid API, no provider key. |
 | **Your own Chrome** | The already-open, signed-in browser you are looking at, driven through a local companion extension: tabs, forms, uploads, games, screenshots. |
 | **Perception** | An accessibility outline, readable text, semantic element lookup, the page console, and its HTTP traffic. |
 | **Isolation** | Separate Selenium profiles — isolated (the default for a new session), temporary, persistent, or attached. |
@@ -30,9 +30,10 @@ look, `web_action` to act — and behind them nine capabilities:
 | **Other computers** | The Chrome of another PC on your network, with `node="<name>"` on any call. Pair once with a button and a six-digit code; no key to copy. |
 | **You stay in charge** | Driven tabs are marked (animated favicon, ghost cursor, captions, coloured tab groups), and **Take over** in the popup pauses every agent at once. |
 
-Brave is the default search route. DuckDuckGo, Yahoo, Bing, Mojeek, and
-Startpage are available as fallbacks; an engine that keeps answering "nothing"
-where another finds hits is tried last and named in `unreliable_engines`.
+`chrome` is the only built-in search route: it searches Google in Chrome, reads
+the rendered results, and closes its tab afterwards. Plugins can still register
+additional providers; an engine that keeps answering "nothing" where another
+finds hits is tried last and named in `unreliable_engines`.
 
 ## Contents
 
@@ -275,8 +276,8 @@ limits, and worked examples. `web_info(topic="action_schema", params={"action":
 
 | Strength | What it means |
 | --- | --- |
-| Free search | Uses public search routes through the maintained [DDGS](https://github.com/deedy5/ddgs) library; no paid search plan or API key. |
-| Resilient fallback | Provider health, cooldowns, bounded retries, caching, and an overall deadline prevent one challenged engine from stalling the agent. |
+| Free search | Searches Google in Chrome; no paid search plan or API key. |
+| Resilient fallback | Provider health, cooldowns, bounded retries, caching, and an overall deadline prevent one challenged engine from stalling the agent. Plugins can register extra providers. |
 | Your current Chrome on request | With `profile_mode="current"` tabs open in the `🟢 AI` tab group of the Chrome you already use, so existing logins remain available while automation stays in the background unless `show` is explicitly requested. A new session without a mode opens isolated. |
 | Reusable authorization | List and claim existing tabs, use the current signed-in Chrome, a persistent MCP-owned profile, or a DevTools attach window. |
 | Authenticated companion | Server and extension prove knowledge of a machine-local secret to each other before a single command crosses the loopback bridge. |
@@ -357,7 +358,7 @@ companion popup's Reconnect (Restart companion when its service worker has
 stopped) is the one action; Reload on its card at chrome://extensions is the
 fallback.
 
-The bundled companion is version 1.34.0 (`tabs.quietUnload` is described in
+The bundled companion is version 1.35.0 (`tabs.quietUnload` is described in
 "Dialogs, downloads, navigation"): reload it once for that to be live, with Reload
 on its card at `chrome://extensions` or by restarting Chrome. Chrome does not refresh an unpacked
 extension by itself, but from 1.3.1 the server does it instead: the worker
@@ -766,7 +767,9 @@ the security model and every setting.
 
 ## Search behavior
 
-The normal agent call is:
+Search runs in Chrome via Google: the `chrome` provider opens a search tab (your
+current Chrome when the companion is connected, otherwise an isolated Chrome),
+reads the rendered results, and closes the tab. The normal agent call is:
 
 ```json
 {
@@ -774,7 +777,7 @@ The normal agent call is:
     "action": "search",
     "query": "best local-first MCP tools",
     "num": 5,
-    "engine": "brave",
+    "engine": "chrome",
     "fallback": true,
     "challenge_mode": "fallback"
   }]
@@ -795,11 +798,9 @@ for five minutes; search results are cached for two minutes.
 
 `result_status` says how good an answer is: `ok`, `partial` (fewer hits than
 asked), `empty`, or `off_topic` — no returned row mentions any word of the
-query (Bing does this for some queries, Cyrillic ones reliably). An off-topic
-answer is treated like an empty one: the next engine is asked, the skipped
-engine is listed in `engines_off_topic`, and off-topic rows are returned only
-when nothing better exists, with a `note`. Bing's `bing.com/ck/a` tracking
-links are unwrapped to the real page URL.
+query. An off-topic answer is treated like an empty one: the next engine is
+asked, the skipped engine is listed in `engines_off_topic`, and such rows are
+returned only when nothing better exists, with a `note`.
 
 ### HTTP requests without a browser
 
@@ -2011,7 +2012,7 @@ that are not guessable, and the mistakes to avoid.
 | `macro_scripts` | Logic in a macro: conditions, loops, waits, background jobs. |
 | `guarded` | The two-phase path for an action that cannot be taken twice. |
 | `parallel` | Session discipline for subagents sharing one server. |
-| `search` | Search and fetch without a browser. |
+| `search` | Search in Chrome and fetch pages without a browser. |
 | `diagnostics` | Console, network, response bodies, page scripts. |
 | `games` | The render gate, per-frame input, probes. |
 | `audit` | Checking your own site: security, performance, HAR. |
@@ -2081,7 +2082,6 @@ decoded.
 ## Optional configuration
 
 ```powershell
-$env:WEB_SEARCH_NEO_REGION = "us-en"
 $env:WEB_SEARCH_NEO_PROXY = "socks5://127.0.0.1:9050"
 $env:WEB_SEARCH_NEO_BROWSER_USER_AGENT = "..."
 $env:WEB_SEARCH_NEO_PROFILE_ROOT = "D:\BrowserProfiles"

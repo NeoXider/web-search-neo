@@ -350,16 +350,6 @@ def test_fetch_text_budget_reaches_the_window_it_was_asked_for():
     assert budgets[0] >= (2_000_000 + 20_000) * 8 or budgets[0] == 20_000_000
 
 
-def test_bing_rows_say_the_page_was_cut(monkeypatch):
-    from web_search_neo import msp_search
-
-    page = (b'<li class="b_algo"><h2><a href="https://docs.test/a">Docs a</a></h2>'
-            b'<p>about a</p></li>')
-    monkeypatch.setattr(msp_search, "request", lambda *a, **k: _Response(page, cut=True))
-    rows = msp_search.BingHtmlSearchProvider().search("docs", 5, 5)
-    assert rows[0]["page_cut_at_bytes"] == str(len(page))
-
-
 # ------------------------------------------------------------------ M4: decoding order
 
 

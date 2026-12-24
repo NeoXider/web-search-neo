@@ -64,7 +64,7 @@ def _write_plugin(tmp_path: Path, source: str = PLUGIN_SOURCE) -> Path:
 def test_register_seams_do_not_fork_the_registries() -> None:
     """The plugin provider seam must land in the real registry."""
     assert plugins.register_search_provider is msp_search.register_search_provider
-    assert "duckduckgo" in msp_search.SEARCH_PROVIDERS  # sanity: default engines present
+    assert "chrome" in msp_search.SEARCH_PROVIDERS  # sanity: default engine present
 
 
 def test_plugin_search_provider_lands_in_registry(clean_registries) -> None:
