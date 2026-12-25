@@ -25,6 +25,7 @@ def test_stdio_server_exposes_compact_discovery_and_action_tools(local_site):
             command=sys.executable,
             args=[str(PROJECT_ROOT / "main.py")],
             cwd=str(PROJECT_ROOT),
+            env={"WEB_SEARCH_NEO_MCP_SUPERVISOR": "0"},
         )
         async with stdio_client(parameters) as (read_stream, write_stream):
             async with ClientSession(read_stream, write_stream) as session:

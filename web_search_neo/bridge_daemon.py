@@ -36,7 +36,7 @@ import time
 from typing import Any
 import uuid
 
-from web_search_neo import bridge_auth, node_link
+from web_search_neo import auto_update, bridge_auth, node_link
 from web_search_neo.bridge_claims import check_tab_claim, claim_is_own, js_number_tab_id, same_agent
 from web_search_neo.bridge_handshake import SOCKET_LOGGER, TOKEN_MISMATCH_REASON, answer_plain_http, authenticate_peer  # noqa: F401
 from web_search_neo.bridge_outbox import Outbox
@@ -376,6 +376,7 @@ class BridgeDaemon:
                     name="web-search-neo-bridge-claim-cleanup",
                     daemon=True,
                 ).start()
+                auto_update.start_daemon_watcher(self)
                 LOGGER.info(
                     "Bridge daemon %s listening on %s:%s (pid %s)",
                     self.version or "unversioned",

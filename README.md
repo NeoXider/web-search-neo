@@ -358,7 +358,9 @@ companion popup's Reconnect (Restart companion when its service worker has
 stopped) is the one action; Reload on its card at chrome://extensions is the
 fallback.
 
-The bundled companion is version 1.35.0 (`tabs.quietUnload` is described in
+**Automatic updates.** In an editable git checkout the MCP worker and the bridge daemon check upstream in the background (every 5 minutes by default, first check 15 seconds after start) and run the same detached `--update` as the Update button, only while nothing is being driven: no active tool call, no held tabs, no open current-Chrome sessions and no bridge claims. The update pulls fast-forward-only, reinstalls when an install spec changed, starts a fresh bridge daemon and reloads the companion. The MCP stdio server also runs a supervisor around its Python worker: after an update that changed Python files the worker is replaced in place, the MCP handshake is replayed and clients get `notifications/tools/list_changed`, so the session survives without restarting Claude Code or the harness. Installed wheels are left alone. Set `WEB_SEARCH_NEO_AUTO_UPDATE=0` (or `false`/`off`/`no`) to disable periodic updates, the daemon watcher and the supervisor; `WEB_SEARCH_NEO_AUTO_UPDATE_INTERVAL`, `WEB_SEARCH_NEO_AUTO_UPDATE_INITIAL` and `WEB_SEARCH_NEO_AUTO_UPDATE_WAIT` tune the timing in seconds, and watcher actions are recorded in `~/.web-search-neo/auto-update.log` (applied updates still land in `~/.web-search-neo/update.log`).
+
+The bundled companion is version 1.36.0 (`tabs.quietUnload` is described in
 "Dialogs, downloads, navigation"): reload it once for that to be live, with Reload
 on its card at `chrome://extensions` or by restarting Chrome. Chrome does not refresh an unpacked
 extension by itself, but from 1.3.1 the server does it instead: the worker

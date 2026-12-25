@@ -2,7 +2,7 @@
 
 This guide installs the MCP server from source and connects it to LM Studio or another stdio-compatible MCP client.
 
-It describes version 1.35.0. The Python package, the server, and the bundled Chrome
+It describes version 1.36.0. The Python package, the server, and the bundled Chrome
 companion carry that same version, and the bridge only accepts a companion that speaks the
 current handshake (bridge protocol 2, since 1.15.0) — see [Updating](#updating) if an older one is already
 installed.
@@ -234,6 +234,19 @@ An agent can do the same: the `update_companion` action fast-forwards this check
 reinstalls when the pull changed an install spec, replaces the bridge daemon and reloads the
 companion onto the new files — and refuses rather than forcing, so a tree with uncommitted work,
 a diverged branch or a tab an agent is driving is left exactly as it was.
+In an editable git checkout WSN also updates itself in the background. The MCP worker and the
+bridge daemon check upstream every 300 seconds by default (first check 15 seconds after start)
+and, when the tree is clean and fast-forwardable and nothing is being driven (no active tool
+call, no local current-Chrome session, no held tab or bridge claim), run the same detached
+`--update`: pull, reinstall when an install spec changed, start a fresh bridge daemon and reload
+the companion. The MCP stdio server runs a supervisor around its Python worker: when an update
+changes Python files the worker is replaced inside the same stdio session (the client handshake
+is replayed and `notifications/tools/list_changed` is sent), so the MCP server picks up new code
+without restarting the client. Installed wheels are left alone. Set
+`WEB_SEARCH_NEO_AUTO_UPDATE=0` to disable the periodic checks, the daemon watcher and the
+supervisor; the table below lists the interval, initial delay, wait, state and log variables.
+Watcher actions go to `~/.web-search-neo/auto-update.log`, and each applied update also writes
+`~/.web-search-neo/update.log`.
 Switching it off also detaches every controlled tab. Its toolbar badge reads `ON` once it has
 connected and authenticated to the [bridge daemon](#the-bridge-daemon). The daemon, not the
 MCP server — it outlives every server process, so the badge says nothing about whether an
@@ -244,7 +257,7 @@ Earlier revisions tried to perform those clicks for you through Windows UI Autom
 code is gone. It depended on the interface language, on which window happened to have focus,
 and on a folder picker that the automation backend does not even enumerate.
 
-The bundled companion is version 1.35.0 and declares six permissions: `alarms`, `debugger`,
+The bundled companion is version 1.36.0 and declares six permissions: `alarms`, `debugger`,
 `notifications`, `storage`, `tabs`, and `tabGroups`. There are no content scripts and no `host_permissions`;
 page access comes from `debugger`, which attaches the Chrome DevTools Protocol to the tabs
 the agent drives. `alarms` exists because Chrome suspends an idle MV3 service worker after
@@ -675,6 +688,12 @@ Set these for the MCP server process before it starts.
 | `WEB_SEARCH_NEO_CAPTCHA_AUTO_ON_TAB` | Set to `0` to stop the slider drag that a stalled submit or a challenge wait tries by itself on the tab the agent is driving. On by default; `WEB_SEARCH_NEO_CAPTCHA_LOCAL_SOLVE=0` covers it too. |
 | `WEB_SEARCH_NEO_RETRY` | How many times an observing step (`wait`, `screenshot`, the `fetch_*` topics and the other reads) may be tried again when it failed while the page itself asked to wait. Default `2`; `1`–`5` are accepted, and `0`, `off` or `no` switch the repeat off entirely. A step that changes the page (`submit`, `click`, `fill`) is never repeated whatever this says, because its first attempt may already have gone through. |
 | `WEB_SEARCH_NEO_UPDATE_REINSTALL` | Set to `0` so `update_companion` pulls the checkout without running the reinstall, even when the pull changed `pyproject.toml`, a setup file or a requirements file. The pull is reported either way; the note says the installed package may be stale. |
+| `WEB_SEARCH_NEO_AUTO_UPDATE` | Automatic background updates in an editable checkout: on by default. Set to `0`, `false`, `off` or `no` to disable the worker and daemon watchers and the MCP supervisor (the server then runs without transparent worker restart). |
+| `WEB_SEARCH_NEO_AUTO_UPDATE_INTERVAL` | Seconds between background update checks. Default `300`. |
+| `WEB_SEARCH_NEO_AUTO_UPDATE_INITIAL` | Seconds before the first background update check after a worker or daemon starts. Default `15`. |
+| `WEB_SEARCH_NEO_AUTO_UPDATE_WAIT` | Seconds the worker watcher waits for a detached `--update` process before checking again. Default `120`. |
+| `WEB_SEARCH_NEO_AUTO_UPDATE_STATE` | Path to the shared auto-update state file (default under `%LOCALAPPDATA%/WebSearchNeo` on Windows or `$XDG_STATE_HOME/web-search-neo` elsewhere). |
+| `WEB_SEARCH_NEO_AUTO_UPDATE_LOG` | Path to the auto-update watcher log (default `~/.web-search-neo/auto-update.log`). |
 | `WEB_SEARCH_NEO_LEGACY_TOOLS` | Advertise the former wide tool list instead of the two compact tools. |
 | `WEB_SEARCH_NEO_PLUGINS` | `os.pathsep`-separated plugin `.py` files or directories; plugins may add actions, observation topics, and search providers. |
 
@@ -780,7 +799,7 @@ or when `setup_current_chrome` answered `self_update: "unsupported"` or `"timeou
    very directory **Load unpacked** points at, then reload the extension. Restarting the
    daemon does not help and never did after the daemon learned to re-read the token file:
    it already fetches the current secret from disk before calling anything a mismatch.
-3. Check the card's version. It must read 1.35.0 once the reload has taken. A build older
+3. Check the card's version. It must read 1.36.0 once the reload has taken. A build older
    than 1.15.0 speaks bridge protocol 1 and is refused with `Expected Web Search Neo bridge
    protocol 2; update and reload the companion`; a newer one that is merely behind still
    connects, but Chrome only picks up the new manifest on reload.

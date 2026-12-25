@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.36.0
+
+- **Automatic updates in an editable checkout** — the MCP worker and the bridge daemon check upstream every 5 minutes (first check after 15 s) and, when the checkout is clean and nothing is being driven, run the same detached `--update` as the popup Update button: fast-forward pull, reinstall when an install spec changed, fresh bridge daemon and companion reload. Installed wheels are untouched. Disable with `WEB_SEARCH_NEO_AUTO_UPDATE=0`; timings are documented in the env tables.
+- **MCP server survives auto-update** — the stdio server runs a supervisor around its Python worker. When an update changes Python files the worker exits with the restart code, the supervisor spawns a fresh worker, replays the MCP `initialize` handshake and sends `notifications/tools/list_changed`, so the client keeps its session. Both the distributed `main.py` and `scripts/mcp_cli.py serve` get this transparently; tests keep the plain server path.
+- **`browser_update_companion` really reloads the companion** — it now passes `bridge_getter=chrome_bridge.get_chrome_bridge` to `update_companion`, matching its docstring and the README. Auto-update writes its own `~/.web-search-neo/auto-update.log` alongside `update.log`.
+
 ## 1.35.0
 
 - Search now runs in Chrome through Google. The built-in `chrome` provider opens a search tab (your current Chrome when the companion is connected, otherwise an isolated Chrome), reads the rendered results, and closes the tab. `search_web` defaults to `chrome`; `search_status` reports it like any other provider.

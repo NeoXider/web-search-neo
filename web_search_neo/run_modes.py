@@ -132,4 +132,8 @@ def run(arguments: list[str], version: str) -> int | None:
         from web_search_neo import node_actions  # imports the facade's browser stack
 
         return node_actions.serve(arguments)
+    if not arguments:
+        from web_search_neo import mcp_supervisor
+
+        return mcp_supervisor.run_if_enabled(version)
     return None

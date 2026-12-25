@@ -46,8 +46,8 @@ LEGACY_MAX_LINES = {
     # which also holds the script-layer checks; the runner is macro_flow.py, expressions
     # macro_expr.py, background jobs macro_jobs.py. What stayed here is the op routing.
     # Lowered 2506 -> 2503 (2026-10-24, jobs/schedules/ask): the script ops route to macro_ops.py.
-    # Lowered 2500 -> 2485 (2026-12-25, 1.35.0): legacy search MCP tools removed.
-    "web_search_neo/main.py": 2485,
+    # Raised 2485 -> 2487 (2026-12-25, 1.36.0): MCP worker auto-update start + bridge_getter.
+    "web_search_neo/main.py": 2487,
     # Raised 2681 -> 2686 for the aria-hidden majority hint in page_text exclusions.
     # Raised 2686 -> 2703 (2026-10-24, find for agents): the query reading and the fact
     # answer live in perception/find_terms.py; this file carries the hooks, the two
@@ -82,7 +82,7 @@ LEGACY_MAX_LINES = {
     # Lowered 1163 -> 1162 (2026-10-21): the popup's nodes frames are answered by
     # node_link.py; the one-line hello_ack freed the room for that branch and for
     # the one call that starts this computer's node when the companion connects.
-    "web_search_neo/bridge_daemon.py": 1154,
+    "web_search_neo/bridge_daemon.py": 1155,
     "web_search_neo/macros.py": 849,
     # Raised 800 -> 817 (2026-10-13) for the badge the user asked to see: a minute
     # of green instead of thirty seconds, and a full-size opaque corner mark. The

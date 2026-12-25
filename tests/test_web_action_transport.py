@@ -44,7 +44,7 @@ async def _stdio_session(env: dict[str, str] | None = None):
         command=sys.executable,
         args=[str(PROJECT_ROOT / "main.py")],
         cwd=str(PROJECT_ROOT),
-        env=env,
+        env={"WEB_SEARCH_NEO_MCP_SUPERVISOR": "0", **(env or {})},
     )
     async with stdio_client(parameters) as (read_stream, write_stream):
         async with ClientSession(read_stream, write_stream) as session:

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 from typing import Any
 
@@ -97,6 +98,27 @@ def _payload_of(result: Any) -> Any:
     return None
 
 
+_active_calls = 0
+_active_calls_lock = threading.Lock()
+
+
+def active_tool_calls() -> int:
+    with _active_calls_lock:
+        return _active_calls
+
+
+def _enter_tool_call() -> None:
+    global _active_calls
+    with _active_calls_lock:
+        _active_calls += 1
+
+
+def _leave_tool_call() -> None:
+    global _active_calls
+    with _active_calls_lock:
+        _active_calls = max(0, _active_calls - 1)
+
+
 class ReportingFastMCP(FastMCP):
     """FastMCP that marks soft failures of selected tools with ``isError=true``.
 
@@ -107,6 +129,13 @@ class ReportingFastMCP(FastMCP):
     """
 
     soft_failure_tools: frozenset[str] = frozenset({"web_action"})
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        _enter_tool_call()
+        try:
+            return await self._call_tool(name, arguments)
+        finally:
+            _leave_tool_call()
 
     def _progress_reporter(self):
         context = self.get_context()
@@ -126,7 +155,7 @@ class ReportingFastMCP(FastMCP):
 
         return report
 
-    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+    async def _call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
         token = attach_progress.set(self._progress_reporter())
         try:
             result = await super().call_tool(name, arguments)

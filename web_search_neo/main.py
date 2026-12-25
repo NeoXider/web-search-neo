@@ -17,7 +17,7 @@ from web_search_neo import bridge_daemon, node_actions, run_modes
 from web_search_neo.bridge_attach import run_with_attach_limit
 from web_search_neo.chrome_availability import WindowMode, ensure_browser
 from web_search_neo import browser_tools
-from web_search_neo import chrome_bridge, companion_update, extra_actions, persist_actions, screen_state, tab_actions
+from web_search_neo import auto_update, chrome_bridge, companion_update, extra_actions, persist_actions, screen_state, tab_actions
 from web_search_neo import macro_check, macro_flow, macro_ops, macros
 from web_search_neo import msp_date_time
 from web_search_neo import msp_search
@@ -32,7 +32,7 @@ from web_search_neo.fetch import content as fetch_content
 from web_search_neo import dispatch
 
 
-__version__ = "1.35.0"
+__version__ = "1.36.0"
 
 log = configure_server_log()  # per-user state dir; see log_setup.py
 
@@ -547,6 +547,7 @@ async def browser_update_companion() -> dict[str, Any]:
     """
     return await asyncio.to_thread(
         companion_update.update_companion,
+        bridge_getter=chrome_bridge.get_chrome_bridge,
         local_sessions=browser_tools._local_current_sessions(),
     )
 
@@ -2473,6 +2474,7 @@ def main() -> None:
     plugins.load_plugins()
     publish_action_envelope(mcp, legacy_mcp, _ACTIONS, _ACTION_KEY_ALIASES)
     browser_tools.start_current_chrome_bridge()
+    auto_update.start_worker_watcher(__version__)
     active_mcp = (
         legacy_mcp
         if os.getenv("WEB_SEARCH_NEO_LEGACY_TOOLS", "").strip() == "1"

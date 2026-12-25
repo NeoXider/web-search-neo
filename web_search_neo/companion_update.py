@@ -301,6 +301,7 @@ def start_detached_update(
     claimed_tabs: int = 0,
     package_file: str | Path | None = None,
     spawn: Callable[..., Any] | None = None,
+    source: str = "popup",
 ) -> dict[str, Any]:
     """The popup's Update button: run ``main.py --update`` as a process of its own.
 
@@ -324,7 +325,7 @@ def start_detached_update(
     log = update_log_path()
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("a", encoding="utf-8") as handle:
-        handle.write(f"\n--- update from the popup, {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+        handle.write(f"\n--- update from the {source}, {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
         handle.flush()
         (spawn or popen_detached)(
             [sys.executable, "-m", "web_search_neo.main", "--update"],
