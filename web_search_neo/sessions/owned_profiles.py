@@ -135,15 +135,68 @@ def validate(record: dict[str, Any], *, for_launch: bool = False) -> str:
     return parking.transact(check, parking.owned_registry_path())
 
 
-def remove(record: dict[str, Any], stopped: Callable) -> None:
-    """Only a current retirement token and matching marker authorize deletion."""
-    def delete(every: dict[str, dict[str, Any]]) -> None:
+def begin_removal(record: dict[str, Any]) -> dict[str, Any]:
+    """Verify the marker once and remember that this profile is safe to delete.
+
+    The marker proves that a directory was ours when it was created. A deletion
+    that fails halfway (a Chrome helper still holds a file) must be finishable
+    by the next watchdog pass even if the marker was already gone; the flag
+    kept in the registry records that the exact expected directory, token and
+    marker all matched when retirement began.
+    """
+    def mark(every: dict[str, dict[str, Any]]) -> dict[str, Any]:
         _current(record, every)
-        if every[record["session_id"]].get("state") != "retiring":
+        current = every[record["session_id"]]
+        if current.get("state") != "retiring":
             raise ValueError("Owned profile is not held for retirement")
         path = _path(record)
-        _marker(path, record)
+        if not current.get("profile_retirement_verified"):
+            if path.exists():
+                _marker(path, record)
+            current["profile_retirement_verified"] = True
+        return dict(current, session_id=record["session_id"])
+    return parking.transact(mark, parking.owned_registry_path())
+
+
+def _delete_before_marker(path: Path) -> None:
+    """Delete everything inside an owned profile except its marker.
+
+    Keeping the marker until every other entry is gone makes a half-finished
+    removal retryable: if it fails on a locked file the next pass still has its
+    proof, and a marker that never validated is never accepted.
+    """
+    for child in path.iterdir():
+        if child.name == MARKER_NAME:
+            continue
+        if child.is_symlink() or (hasattr(child, "is_junction") and child.is_junction()):
+            child.unlink()
+        elif child.is_dir():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+
+
+def remove(record: dict[str, Any], stopped: Callable) -> None:
+    """Only a current retirement token and verified profile authorize deletion."""
+    def delete(every: dict[str, dict[str, Any]]) -> None:
+        _current(record, every)
+        current = every[record["session_id"]]
+        if current.get("state") != "retiring":
+            raise ValueError("Owned profile is not held for retirement")
+        path = _path(record)
         if not stopped(record):
             raise ValueError("Owned profile process death could not be verified")
-        shutil.rmtree(path)
+        if not path.exists():
+            return
+        marker = path / MARKER_NAME
+        if marker.exists() or marker.is_symlink():
+            _marker(path, record)
+        elif not current.get("profile_retirement_verified"):
+            raise ValueError("Owned profile marker is missing and retirement was not verified")
+        _delete_before_marker(path)
+        if not stopped(record):
+            raise ValueError("Owned profile process death could not be verified")
+        if marker.exists() or marker.is_symlink():
+            marker.unlink()
+        path.rmdir()
     parking.transact(delete, parking.owned_registry_path())

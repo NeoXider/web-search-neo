@@ -6,6 +6,7 @@ import contextlib
 import contextvars
 import ctypes
 import os
+from pathlib import Path
 import subprocess
 import sys
 from typing import Any, Iterator
@@ -179,3 +180,54 @@ def driver_popen_kwargs() -> dict[str, Any]:
     if detached and job_breakaway() == "allowed":
         flags |= _CREATE_BREAKAWAY_FROM_JOB
     return {"creation_flags": flags}
+
+
+def profile_in_use(profile_dir: Any) -> bool | None:
+    """Whether any running Chrome names this exact profile directory.
+
+    True when a command line contains the directory, False when the process
+    list was read and none did, None when it could not be inspected. The walk
+    exists for legacy records that were parked before Chrome's pid began to be
+    recorded: the driver is proven dead, so a Chrome still using this marked
+    profile is the only remaining process that makes deletion unsafe.
+    """
+    needle = os.path.normcase(os.path.normpath(str(profile_dir or "")))
+    if not needle:
+        return None
+    try:
+        if sys.platform == "win32":
+            script = ("Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+                      "ForEach-Object { $_.CommandLine }")
+            done = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True, text=True, timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+            )
+            if done.returncode != 0:
+                return None
+            lines = done.stdout.splitlines()
+        elif Path("/proc").is_dir():
+            lines = []
+            for entry in Path("/proc").iterdir():
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    raw = (entry / "cmdline").read_bytes()
+                except OSError:
+                    continue
+                lines.append(raw.replace(b"\0", b" ").decode("utf-8", errors="replace"))
+        else:
+            done = subprocess.run(["ps", "-ax", "-o", "args="], capture_output=True, text=True, timeout=5)
+            if done.returncode != 0:
+                return None
+            lines = done.stdout.splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    wanted = needle.casefold() if sys.platform == "win32" else needle
+    for line in lines:
+        if not line:
+            continue
+        comparable = os.path.normcase(line).casefold() if sys.platform == "win32" else line
+        if wanted in comparable:
+            return True
+    return False

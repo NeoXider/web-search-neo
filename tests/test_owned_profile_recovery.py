@@ -443,3 +443,50 @@ def test_discovery_reports_an_unknown_constructor_without_promising_a_safe_resum
     [row] = persist_actions.sessions_overview()["session_directory"]
     assert row["recoverable"] is False and row["recovery_note"]
     assert "resume_action" not in row and Path(record["profile_dir"]).is_dir()
+@pytest.mark.parametrize("probe, removed", [(False, True), (True, False), (None, False)])
+def test_legacy_record_without_chrome_pid_is_checked_against_the_profile(runtime, monkeypatch, probe, removed):
+    record, sentinel = parked_profile(runtime)
+    owned_parking.claim("work", lambda current: {"chrome_pid": None, "chrome_started": None})
+    calls = []
+    monkeypatch.setattr(owned_parking.process_probe, "profile_in_use",
+                        lambda path: calls.append(str(path)) or probe)
+    answer = owned_parking.retire_and_forget("work", force=True)
+    assert calls and set(calls) == {record["profile_dir"]}
+    if removed:
+        assert answer["browser_stopped"] is True and answer["profile_removed"] is True
+        assert not sentinel.exists() and owned_parking.read("work") is None
+    else:
+        assert answer["profile_removed"] is False and "verified" in answer["problem"]
+        assert sentinel.exists() and owned_parking.read("work") is not None
+
+
+def test_failed_profile_removal_keeps_the_marker_and_a_retry_finishes(runtime, monkeypatch):
+    record, sentinel = parked_profile(runtime)
+    real_rmtree = owned_profiles.shutil.rmtree
+
+    def locked(path, *args, **kwargs):
+        raise PermissionError(f"still in use: {path}")
+
+    monkeypatch.setattr(owned_profiles.shutil, "rmtree", locked)
+    answer = owned_parking.retire_and_forget("work", force=True)
+    profile = Path(record["profile_dir"])
+    assert answer["profile_removed"] is False and "still in use" in answer["problem"]
+    assert profile.exists() and (profile / owned_profiles.MARKER_NAME).exists()
+    current = owned_parking.read("work")
+    assert current["state"] == "retiring" and current["profile_retirement_verified"] is True
+    monkeypatch.setattr(owned_profiles.shutil, "rmtree", real_rmtree)
+    owned_parking.claim("work", lambda row: {"retiring_at": time.time() - 1000})
+    retry = owned_parking.retire_and_forget("work", force=True)
+    assert retry["browser_stopped"] is True and retry["profile_removed"] is True
+    assert not profile.exists() and owned_parking.read("work") is None
+
+
+def test_verified_retirement_finishes_even_when_the_marker_disappeared(runtime):
+    record, sentinel = parked_profile(runtime)
+    owned_parking.claim("work", lambda row: {
+        "state": "retiring", "retiring_at": time.time() - 1000, "profile_retirement_verified": True})
+    marker = Path(record["profile_dir"]) / owned_profiles.MARKER_NAME
+    marker.unlink()
+    answer = owned_parking.retire_and_forget("work", force=True)
+    assert answer["browser_stopped"] is True and answer["profile_removed"] is True
+    assert not sentinel.exists() and owned_parking.read("work") is None

@@ -180,7 +180,26 @@ def retire_is_stale(record: dict[str, Any], now: float | None = None) -> bool:
 
 
 def profile_processes_stopped(record: dict[str, Any]) -> bool:
-    return owned_recovery.processes_stopped(record, process_probe.process_alive, process_probe.started_at)
+    if owned_recovery.processes_stopped(record, process_probe.process_alive, process_probe.started_at):
+        return True
+    # Legacy records may predate Chrome's pid being recorded. Driver death is
+    # still proved the ordinary way; a Chrome still using this marked profile
+    # is then the only process that could keep the storage unsafe to delete.
+    if record.get("chrome_pid") or record.get("chrome_started"):
+        return False
+    if record.get("launch_pending") or not record.get("webdriver_session_id"):
+        return False
+    driver_pid, driver_stamp = record.get("driver_pid"), record.get("driver_started")
+    if not driver_pid:
+        return False
+    if process_probe.process_alive(driver_pid):
+        actual = process_probe.started_at(driver_pid)
+        if not driver_stamp or actual is None or actual == driver_stamp:
+            return False
+    profile_dir = record.get("profile_dir")
+    if not record.get("durable_profile") or not profile_dir:
+        return False
+    return process_probe.profile_in_use(profile_dir) is False
 
 
 def publish_driver(record: dict[str, Any] | None, driver: Any) -> dict[str, Any]:
@@ -339,9 +358,9 @@ def retire(record: dict[str, Any]) -> dict[str, Any]:
     """
     if record.get("durable_profile"):
         try:
-            owned_profiles.validate(record)
             if record.get("state") != "retiring":
                 raise ValueError("Owned profile was not claimed for retirement")
+            record = owned_profiles.begin_removal(record)
         except (OSError, ValueError) as exc:
             return {"session_id": record.get("session_id"), "profile_removed": False, "problem": str(exc)}
     problems: list[str] = []
@@ -454,19 +473,20 @@ def ensure_watchdog(session_id: str, token: str) -> None:
         current = every.get(session_id)
         if not current or current.get("token") != token or current.get("state") == "retiring":
             return
-        for row in every.values():
-            if row.get("state") != "retiring" and row.get("watchdog_group") and process_probe.same_process(
-                    row.get("watchdog_pid"), row.get("watchdog_started")):
-                helper = {k: row[k] for k in ("watchdog_pid", "watchdog_started", "watchdog_group")}
-                break
-        else:
+        helper = next(({k: row[k] for k in ("watchdog_pid", "watchdog_started", "watchdog_group")}
+                       for row in every.values()
+                       if row.get("state") != "retiring" and row.get("watchdog_group")
+                       and process_probe.same_process(row.get("watchdog_pid"), row.get("watchdog_started"))), None)
+        if helper is None:
             helper = _spawn_watchdog()
             if not helper:
                 return
-            # A replacement takes over the other records of a dead helper too.
-            for row in every.values():
-                if row.get("watchdog_group") and row.get("state") != "retiring":
-                    row.update(helper)
+        # A new or surviving helper takes over every non-retiring record,
+        # including legacy rows that predate watchdog groups and rows whose
+        # previous helper died without cleaning them.
+        for row in every.values():
+            if row.get("state") != "retiring":
+                row.update(helper)
         current.update(helper, watchdog_token=token, watchdog_ttl=parking.ttl_seconds())
 
     parking.transact(assign, registry_path())
@@ -476,8 +496,8 @@ def watch_all(group: str, poll_seconds: float = POLL_SECONDS) -> int:
     """Check each session independently and exit once the last one leaves."""
     while True:
         try:
-            rows = [r for r in records() if r.get("watchdog_group") == group
-                    and r.get("state") != "retiring"]
+            rows = [r for r in records() if r.get("state") == "retiring"
+                    or (r.get("watchdog_group") == group and r.get("state") != "retiring")]
         except Exception as exc:
             logger.warning("Cannot read the browser registry: %s", exc)
             time.sleep(poll_seconds)
