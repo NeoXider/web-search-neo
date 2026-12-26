@@ -32,7 +32,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from web_search_neo import logon_start
+from web_search_neo import logon_start, shim_bypass
 from web_search_neo.nodes import client, config, firewall, overview, pairing
 from web_search_neo.process_probe import popen_detached
 
@@ -50,8 +50,9 @@ def _sharing(include_key: bool = True) -> dict[str, Any]:
 
 def start_node_process() -> None:
     """Start ``wsn --node`` detached, with the interpreter this daemon runs on."""
-    command = [sys.executable, "-m", "web_search_neo.main", "--node"]
-    popen_detached(command, windows=sys.platform == "win32", windows_flags=_CREATE_NO_WINDOW,
+    env = dict(os.environ)
+    command = [shim_bypass.background_python(env), "-m", "web_search_neo.main", "--node"]
+    popen_detached(command, env=env, windows=sys.platform == "win32", windows_flags=_CREATE_NO_WINDOW,
                    cwd=str(Path(__file__).resolve().parent.parent), stdin=subprocess.DEVNULL,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
 

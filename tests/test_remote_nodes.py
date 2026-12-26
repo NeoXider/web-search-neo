@@ -663,3 +663,19 @@ def test_switching_sharing_on_also_lets_the_network_in(monkeypatch):
     assert result["running"] is True, "a declined prompt leaves sharing on"
     assert result["firewall"]["state"] == "blocked" and "declined" in result["firewall"]["error"]
     assert config.share_enabled() is True
+
+
+def test_second_node_cannot_take_over_a_live_listener():
+    def node(port):
+        return NodeServer(call=lambda *_: {}, info=lambda: {}, key="test", name="test",
+                          host="127.0.0.1", port=port, discovery_port=None)
+
+    first = node(0)
+    first.start()
+    second = node(first.port)
+    try:
+        with pytest.raises(OSError):
+            second.start()
+    finally:
+        second.shutdown()
+        first.shutdown()

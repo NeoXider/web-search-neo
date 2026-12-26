@@ -24,6 +24,7 @@ import subprocess
 import sys
 from typing import Any
 
+from web_search_neo import shim_bypass
 from web_search_neo.nodes import config
 
 DEFAULT_ENV = "WEB_SEARCH_NEO_LOGON_START"
@@ -48,7 +49,14 @@ def command() -> str:
     """The command line Windows runs at logon."""
     entry = Path(__file__).resolve().parent.parent / "main.py"
     target = [str(entry)] if entry.exists() else ["-m", "web_search_neo.main"]
-    return subprocess.list2cmdline([_interpreter(), *target, "--bridge", AT_LOGON_FLAG])
+    interpreter = _interpreter()
+    pair = shim_bypass._venv_base(interpreter) if supported() else None
+    if pair:
+        # Run keys cannot set the venv environment for the GUI interpreter.
+        launcher, base = pair
+        return subprocess.list2cmdline([str(base), str(Path(shim_bypass.__file__).resolve()),
+                                        str(launcher), *target, "--bridge", AT_LOGON_FLAG])
+    return subprocess.list2cmdline([interpreter, *target, "--bridge", AT_LOGON_FLAG])
 
 
 # The registry is reached only through these three, so tests never touch it.

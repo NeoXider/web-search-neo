@@ -51,6 +51,7 @@ def run_command(command: list[str], cwd: Path) -> tuple[int, str]:
             encoding="utf-8",
             errors="replace",
             timeout=COMMAND_TIMEOUT_SECONDS,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except subprocess.TimeoutExpired:
         return 124, f"{' '.join(command[:2])} did not answer within {COMMAND_TIMEOUT_SECONDS:.0f}s"
@@ -322,13 +323,16 @@ def start_detached_update(
             "Press Update again when it is done.")}
     from web_search_neo.process_probe import popen_detached  # noqa: PLC0415 - only the popup path spawns
 
+    from web_search_neo.shim_bypass import background_python
+
+    env = dict(os.environ)
     log = update_log_path()
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("a", encoding="utf-8") as handle:
         handle.write(f"\n--- update from the {source}, {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
         handle.flush()
         (spawn or popen_detached)(
-            [sys.executable, "-m", "web_search_neo.main", "--update"],
+            [background_python(env), "-m", "web_search_neo.main", "--update"], env=env,
             windows=sys.platform == "win32", windows_flags=0x08000000,  # CREATE_NO_WINDOW
             cwd=str(root), stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT,
             close_fds=True,

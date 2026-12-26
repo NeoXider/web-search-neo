@@ -78,6 +78,21 @@ def _venv_base(executable: str) -> tuple[Path, Path] | None:
     return resolved_exe, base
 
 
+def background_python(environment: dict[str, str], executable: str | None = None) -> str:
+    """Launch a helper directly, skipping console-creating Windows redirectors."""
+    executable = executable or sys.executable
+    if os.name != "nt":
+        return executable
+    pair = _venv_base(executable)
+    if pair:
+        launcher, base = pair
+        environment[_LAUNCHER_VAR] = str(launcher)
+        environment[_BYPASSED_VAR] = "1"
+        return str(base)
+    windowless = Path(executable).with_name("pythonw.exe")
+    return str(windowless) if windowless.is_file() else executable
+
+
 def _long_running(argv: list[str]) -> bool:
     """Whether these arguments start something that stays up.
 
@@ -135,3 +150,15 @@ def ensure_direct(argv: list[str] | None = None) -> None:
         startupinfo=startupinfo,
     )
     raise SystemExit(child.wait())
+
+
+if __name__ == "__main__":
+    # Windows logon starts this file through base pythonw.exe. The short-lived
+    # launcher supplies the venv for the bridge without using the uv redirector.
+    if os.name != "nt" or sys.argv[-2:] != ["--bridge", "--at-logon"]:
+        raise SystemExit(2)
+    env = dict(os.environ)
+    interpreter = background_python(env, sys.argv[1])
+    subprocess.Popen([interpreter, *sys.argv[2:]], env=env, close_fds=True,
+                     creationflags=subprocess.CREATE_NO_WINDOW,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

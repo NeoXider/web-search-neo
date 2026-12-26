@@ -78,11 +78,19 @@ def _read(path: Path) -> dict[str, dict[str, Any]]:
     return {str(key): value for key, value in payload.items() if isinstance(value, dict)}
 
 
+def record_ttl(record: dict[str, Any]) -> float:
+    """A shared watchdog can serve MCP clients with different retention periods."""
+    ttl = record.get("watchdog_ttl")
+    if isinstance(ttl, (float, int)) and MIN_PARKED_TTL_SECONDS <= ttl < float("inf"):
+        return ttl
+    return ttl_seconds()
+
+
 def _is_fresh(record: dict[str, Any], now: float) -> bool:
     stamp = record.get("updated_at")
     if isinstance(stamp, bool) or not isinstance(stamp, (int, float)):
         return False
-    return now - ttl_seconds() <= float(stamp) <= now + _FUTURE_SLACK_SECONDS
+    return now - record_ttl(record) <= float(stamp) <= now + _FUTURE_SLACK_SECONDS
 
 
 def _fresh(records: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:

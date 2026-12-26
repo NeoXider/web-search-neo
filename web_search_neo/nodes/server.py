@@ -48,6 +48,16 @@ def _json_bytes(payload: Any) -> bytes:
     return json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
 
 
+class _NodeHTTPServer(ThreadingHTTPServer):
+    # Windows SO_REUSEADDR allows a second live node to bind the same port.
+    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        allow_reuse_address = False
+
+        def server_bind(self) -> None:
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+
+
 class NodeServer:
     """One machine's node endpoint; ``call`` and ``info`` come from the facade."""
 
@@ -92,7 +102,7 @@ class NodeServer:
         class Handler(_Handler):
             node = server
 
-        self._http = ThreadingHTTPServer((self.host, self.port), Handler)
+        self._http = _NodeHTTPServer((self.host, self.port), Handler)
         self._http.daemon_threads = True
         self.port = int(self._http.server_address[1])
         threading.Thread(target=self._http.serve_forever, name="wsn-node-http", daemon=True).start()

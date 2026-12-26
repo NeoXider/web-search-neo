@@ -66,10 +66,12 @@ class McpSupervisor:
         self.root = Path(cwd) if cwd is not None else (
             auto_update.checkout_root() or Path(__file__).resolve().parents[1]
         )
-        self.worker_command = list(
-            worker_command or [sys.executable, "-m", "web_search_neo.main"]
-        )
+        from web_search_neo.shim_bypass import background_python
+
         self.env = dict(env if env is not None else os.environ)
+        self.worker_command = list(
+            worker_command or [background_python(self.env), "-m", "web_search_neo.main"]
+        )
         self.env[auto_update.WORKER_ENV] = "1"
         if not self.env.get("PYTHONPATH"):
             self.env["PYTHONPATH"] = str(self.root)
@@ -117,6 +119,7 @@ class McpSupervisor:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=stderr_target,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         with self._state_lock:
             self._worker = proc

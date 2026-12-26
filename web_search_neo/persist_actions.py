@@ -8,7 +8,7 @@ persist session is handed to ``browser_tools`` unchanged.
 
 - ``open`` with default/explicit persistence in temporary/isolated mode starts
   chromedriver so it can outlive the server, records the session live and starts
-  the record's watchdog. An existing parked record of that ``session_id`` is
+  the shared watchdog. An existing parked record of that ``session_id`` is
   re-attached first (``open`` of a parked session continues it).
 - At process exit (an ``atexit`` hook that runs before ``browser_tools``' own
   close-everything hook, because it is registered after it) every such session
@@ -68,15 +68,7 @@ def _session_fields(session: Any) -> dict[str, Any]:
 
 
 def _ensure_watchdog(session_id: str, record: dict[str, Any]) -> None:
-    """One running watchdog per record, watching the record's current token."""
-    token = str(record["token"])
-    if record.get("watchdog_token") == token and process_probe.same_process(
-            record.get("watchdog_pid"), record.get("watchdog_started")):
-        return
-    started = owned_parking.spawn_watchdog(session_id, token)
-    if started:
-        owned_parking.claim(session_id, lambda current: {**started, "watchdog_token": token}
-                            if current.get("token") == token else None)
+    owned_parking.ensure_watchdog(session_id, str(record["token"]))
 
 
 def _held_elsewhere(record: dict[str, Any]) -> bool:

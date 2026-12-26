@@ -65,8 +65,16 @@ class StdioClient:
     """Minimal JSON-RPC over newline-delimited stdio, enough for tools/list and tools/call."""
 
     def __init__(self) -> None:
+        executable = _server_python()
+        env = dict(os.environ)
+        if sys.platform == "win32":
+            if str(ROOT) not in sys.path:
+                sys.path.insert(0, str(ROOT))
+            from web_search_neo.shim_bypass import background_python
+            executable = background_python(env, executable)
         self._proc = subprocess.Popen(
-            [_server_python(), str(ROOT / "main.py")],
+            [executable, str(ROOT / "main.py")],
+            env=env,
             cwd=str(ROOT),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

@@ -13,8 +13,8 @@ Nothing is ever killed on a pid alone: a pid counts only while its start stamp
 still matches the one recorded with it, because the number is handed to the
 next program once the process is gone.
 
-Every record has a watchdog: a small detached Python process
-(``python -m web_search_neo.owned_parking --watch``) that retires the browser
+Each registry shares one detached Python watchdog
+(``python -m web_search_neo.owned_parking --watch-all``) that retires the browser
 when the record's TTL (``WEB_SEARCH_NEO_PARKED_SESSION_TTL``, the same setting
 as current-Chrome parking) runs out while it is parked, or when the server
 that holds it died without parking it. So a parked browser never outlives its
@@ -43,7 +43,7 @@ from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.chromium.remote_connection import ChromiumRemoteConnection
 from selenium.webdriver.remote.webdriver import WebDriver as RemoteWebDriver
 
-from web_search_neo import process_probe
+from web_search_neo import process_probe, shim_bypass
 from web_search_neo.actions import scripts as _scripts
 from web_search_neo.sessions import parking, owned_profiles, owned_recovery
 
@@ -429,67 +429,104 @@ def reap_expired() -> list[dict[str, Any]]:
 
 # ---------------------------------------------------------------- the watchdog
 
-def spawn_watchdog(session_id: str, token: str) -> dict[str, Any]:
-    """Start the detached process that enforces the TTL of this record; its pid and stamp."""
+def _spawn_watchdog() -> dict[str, Any]:
+    group = uuid.uuid4().hex
     env = dict(os.environ)
     root = str(Path(__file__).resolve().parents[1])
     env["PYTHONPATH"] = root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     try:
         child = process_probe.popen_detached(
-            [sys.executable, "-m", "web_search_neo.owned_parking", "--watch", session_id, token],
+            [shim_bypass.background_python(env), "-m", "web_search_neo.owned_parking", "--watch-all", group],
             windows=os.name == "nt", windows_flags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             env=env, cwd=root, close_fds=True,
         )
     except OSError as exc:
-        logger.warning("Could not start the watchdog of parked browser '%s': %s", session_id, exc)
+        logger.warning("Could not start the shared browser watchdog: %s", exc)
         return {}
-    return {"watchdog_pid": child.pid, "watchdog_started": process_probe.started_at(child.pid)}
+    return {"watchdog_pid": child.pid, "watchdog_started": process_probe.started_at(child.pid),
+            "watchdog_group": group}
 
 
-def watch(session_id: str, token: str, poll_seconds: float = POLL_SECONDS) -> int:
-    """Watch one record until it is retired, handed on (new token) or dropped.
+def ensure_watchdog(session_id: str, token: str) -> None:
+    """Elect one helper under the registry lock. An empty group can exit safely."""
+    def assign(every: dict[str, dict[str, Any]]) -> None:
+        current = every.get(session_id)
+        if not current or current.get("token") != token or current.get("state") == "retiring":
+            return
+        for row in every.values():
+            if row.get("state") != "retiring" and row.get("watchdog_group") and process_probe.same_process(
+                    row.get("watchdog_pid"), row.get("watchdog_started")):
+                helper = {k: row[k] for k in ("watchdog_pid", "watchdog_started", "watchdog_group")}
+                break
+        else:
+            helper = _spawn_watchdog()
+            if not helper:
+                return
+            # A replacement takes over the other records of a dead helper too.
+            for row in every.values():
+                if row.get("watchdog_group") and row.get("state") != "retiring":
+                    row.update(helper)
+        current.update(helper, watchdog_token=token, watchdog_ttl=parking.ttl_seconds())
 
-    A failed look (the registry locked by a busy writer, a file mid-replace) is
-    retried on the next poll: the watchdog is the one thing that enforces the TTL
-    when no server runs, so it must not end on a transient error.
-    """
+    parking.transact(assign, registry_path())
+
+
+def watch_all(group: str, poll_seconds: float = POLL_SECONDS) -> int:
+    """Check each session independently and exit once the last one leaves."""
     while True:
         try:
-            outcome = _watch_once(session_id, token, poll_seconds)
-        except Exception as exc:  # noqa: BLE001 - see docstring
-            logger.warning("Watchdog of parked browser '%s': %s", session_id, exc)
-            outcome = poll_seconds
-        if outcome is None:
+            rows = [r for r in records() if r.get("watchdog_group") == group
+                    and r.get("state") != "retiring"]
+        except Exception as exc:
+            logger.warning("Cannot read the browser registry: %s", exc)
+            time.sleep(poll_seconds)
+            continue
+        if not rows:
             return 0
-        time.sleep(outcome)
+        delay = poll_seconds
+        for row in rows:
+            try:
+                wait = _watch_once(row["session_id"], row["token"], poll_seconds, record=row)
+                if wait is not None:
+                    delay = min(delay, wait)
+            except Exception as exc:
+                logger.warning("Watching browser %s: %s", row["session_id"], exc)
+        time.sleep(delay)
 
 
-def _watch_once(session_id: str, token: str, poll_seconds: float) -> float | None:
+def _watch_once(session_id: str, token: str, poll_seconds: float, *,
+                record: dict[str, Any] | None = None) -> float | None:
     """One look: None when the watch is over, else how long to sleep."""
-    record = read(session_id)
+    if record is None:
+        record = read(session_id)
     if record is None or record.get("token") != token:
         return None
     if record.get("state") in {"live", "launching"} and not owner_alive(record):
         # The server died without parking it: parked from now, TTL from now.
         claim(session_id, lambda current: {"state": "parked", "updated_at": time.time(),
                                            "parked_at": time.time()}
-              if current.get("token") == token and current.get("state") in {"live", "launching"} else None)
+              if current.get("token") == token and current.get("state") in {"live", "launching"}
+              and not owner_alive(current) else None)
         return 0.0
     if reapable(record):
-        retire_and_forget(session_id)
+        retire_and_forget(session_id, expected_token=token)
         return None
     if record.get("state") != "parked":
         return poll_seconds
-    left = float(record.get("updated_at") or 0) + parking.ttl_seconds() - time.time()
+    left = float(record.get("updated_at") or 0) + parking.record_ttl(record) - time.time()
     return max(0.2, min(poll_seconds, left))
 
 
 def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
+    if len(arguments) == 2 and arguments[0] == "--watch-all":
+        return watch_all(arguments[1])
     if len(arguments) == 3 and arguments[0] == "--watch":
-        return watch(arguments[1], arguments[2])
-    print("usage: python -m web_search_neo.owned_parking --watch SESSION_ID TOKEN", file=sys.stderr)
+        # Older MCP clients still launch the per-session entry point.
+        ensure_watchdog(arguments[1], arguments[2])
+        return 0
+    print("usage: python -m web_search_neo.owned_parking --watch-all GROUP", file=sys.stderr)
     return 2
 
 

@@ -988,8 +988,7 @@ recorded (chromedriver's URL and session, the pids with their start stamps, the
 profile, the window it drove) instead of quit, and a later server continues it
 with `reattach` or `open` + `persist: true`, on the same page and cookies. A record
 is never taken over while another server holds that session live, and nothing is
-killed on a pid whose start stamp no longer matches. Every record has a small
-detached watchdog. If its server dies without parking, the watchdog parks the record
+killed on a pid whose start stamp no longer matches. All records in the same registry share one background watchdog. If its server dies without parking, the watchdog parks the record
 and starts the parked TTL. A fresh marked profile remains recoverable even when its
 browser process is dead. Cleanup happens only after the parked
 `WEB_SEARCH_NEO_PARKED_SESSION_TTL` expires or an explicit `close`, with ownership,
