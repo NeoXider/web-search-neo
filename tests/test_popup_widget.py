@@ -266,19 +266,24 @@ def test_every_user_facing_release_version_matches() -> None:
     changelog = (PROJECT_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     latest_release = re.search(r"^## (\d+\.\d+\.\d+)\s*$", changelog, re.M)
     assert latest_release and latest_release.group(1) == expected
-    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    reference = (PROJECT_ROOT / "docs/reference.md").read_text(encoding="utf-8")
     install = (PROJECT_ROOT / "INSTALL.md").read_text(encoding="utf-8")
-    for name, text in (("README", readme), ("INSTALL", install)):
+    for name, text in (("reference", reference), ("INSTALL", install)):
         assert f"is version {expected}" in text, f"{name} does not announce {expected}"
     # The preview driver's fallback and the manifest cannot drift apart.
     assert f'"{expected}"' in POPUP_JS
 
 
-def test_readme_carries_the_cover_and_both_widget_shots() -> None:
+def test_readme_carries_the_cover_and_links_to_both_widget_shots_in_the_reference() -> None:
     readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
-    assert "docs/assets/web-search-neo-cover.png" in readme
-    assert "docs/assets/companion-widget-connected.png" in readme
-    assert "docs/assets/companion-widget-waiting.png" in readme
+    assert "](docs/assets/web-search-neo-cover.png)" in readme
+    assert (PROJECT_ROOT / "docs/assets/web-search-neo-cover.png").is_file()
+    assert "](docs/reference.md)" in readme
+    reference = (PROJECT_ROOT / "docs/reference.md").read_text(encoding="utf-8")
+    for state in ("connected", "waiting"):
+        image = f"assets/companion-widget-{state}.png"
+        assert f"]({image})" in reference
+        assert (PROJECT_ROOT / "docs" / image).is_file()
 
 
 # --- domain neutrality -------------------------------------------------------

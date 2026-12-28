@@ -46,7 +46,7 @@ from selenium.webdriver.remote.webdriver import WebDriver as RemoteWebDriver
 
 from web_search_neo import process_probe, shim_bypass
 from web_search_neo.actions import scripts as _scripts
-from web_search_neo.sessions import parking, owned_profiles, owned_recovery
+from web_search_neo.sessions import parking, owned_profiles, owned_recovery, process_tree
 
 logger = logging.getLogger(__name__)
 
@@ -245,7 +245,7 @@ class _RecordedProcess:
 
     def kill(self) -> None:
         if self.pid and process_probe.same_process(self.pid, self.stamp):
-            _scripts.kill_process_tree(self.pid)
+            _scripts.kill_process_tree(self.pid, expected_stamp=self.stamp)
 
 
 def shutdown_driver(url: str, process: _RecordedProcess, wait_seconds: float = 10.0) -> None:
@@ -304,23 +304,28 @@ class ResumedChrome(webdriver.Chrome):
 
 def describe_driver(driver: Any) -> dict[str, Any]:
     """What a later process needs to reach this driver's browser again, and to end it."""
-    service = driver.service
+    service = getattr(driver, "service", None)
     caps = dict(getattr(driver, "caps", None) or {})
     if isinstance(service, DetachedService):
         driver_pid, driver_started = service.process.pid, service.process.stamp
         chrome_pid, chrome_started = service.chrome_pid, service.chrome_started
     else:
-        driver_pid = getattr(getattr(service, "process", None), "pid", None)
-        driver_started = process_probe.started_at(driver_pid)
-        chrome_pid = next((pid for pid, name in process_probe.children(driver_pid)
-                           if "chrome" in name.lower() and "driver" not in name.lower()), None)
-        chrome_started = process_probe.started_at(chrome_pid)
+        process = getattr(service, "process", None)
+        driver_pid = getattr(process, "pid", None)
+        if sys.platform == "win32":
+            driver_started = process_tree.driver_stamp(process)
+            chrome_pid, chrome_started = process_tree.chrome_child(driver_pid, driver_started)
+        else:
+            driver_started = process_probe.started_at(driver_pid)
+            chrome_pid = next((pid for pid, name in process_probe.children(driver_pid)
+                               if "chrome" in name.lower() and "driver" not in name.lower()), None)
+            chrome_started = process_probe.started_at(chrome_pid)
     try:
         handle = str(driver.current_window_handle)
     except Exception:
         handle = None
     return {
-        "executor_url": str(service.service_url), "webdriver_session_id": str(driver.session_id),
+        "executor_url": str(getattr(service, "service_url", "")), "webdriver_session_id": str(driver.session_id),
         "capabilities": caps, "driver_pid": driver_pid, "driver_started": driver_started,
         "chrome_pid": chrome_pid, "chrome_started": chrome_started,
         "profile_dir": str((caps.get("chrome") or {}).get("userDataDir") or "") or None,
@@ -381,7 +386,8 @@ def retire(record: dict[str, Any]) -> dict[str, Any]:
                               ("chromedriver", driver_alive, record.get("driver_pid"))):
         if alive(record):
             how = "killed"
-            problem = _scripts.kill_process_tree(int(pid))
+            stamp = record.get("chrome_started" if label == "Chrome" else "driver_started")
+            problem = _scripts.kill_process_tree(int(pid), expected_stamp=stamp)
             if problem:
                 problems.append(f"{label} {pid}: {problem}")
     left = None

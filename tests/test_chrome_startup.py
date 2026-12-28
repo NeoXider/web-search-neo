@@ -176,21 +176,31 @@ def test_legacy_companion_health_falls_back_to_read_only_tab_list(monkeypatch, c
 @pytest.mark.parametrize(("mode", "flags"), [("normal", []), ("hidden", ["--no-startup-window"])])
 def test_spawn_uses_chrome_default_profile(monkeypatch, mode, flags):
     calls = []
+    monkeypatch.setattr(chrome_availability.sys, "platform", "linux")
     monkeypatch.setattr(chrome_availability, "popen_detached", lambda argv, **kwargs: calls.append((argv, kwargs)))
     chrome_availability._spawn("test-chrome", mode)
     assert calls[0][0] == ["test-chrome", *flags]
     assert calls[0][1]["stdin"] == subprocess.DEVNULL
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows startup window state")
-def test_windows_minimized_launch_uses_startupinfo(monkeypatch):
+@pytest.mark.parametrize("mode", ["normal", "minimized", "hidden"])
+def test_windows_profile_launch_never_falls_back_to_direct_spawn(monkeypatch, companion, mode):
     calls = []
-    monkeypatch.setattr(chrome_availability, "popen_detached", lambda argv, **kwargs: calls.append((argv, kwargs)))
-    chrome_availability._spawn("test-chrome", "minimized")
-    argv, options = calls[0]
-    assert argv == ["test-chrome"]
-    assert options["startupinfo"].wShowWindow == 7
-    assert options["startupinfo"].dwFlags & subprocess.STARTF_USESHOWWINDOW
+
+    def denied(executable, requested_mode):
+        calls.append((executable, requested_mode))
+        raise OSError("Cannot isolate Chrome startup")
+
+    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    monkeypatch.setattr(chrome_availability, "chrome_running", lambda: False)
+    monkeypatch.setattr(chrome_availability, "chrome_executable", lambda: "test-chrome")
+    monkeypatch.setattr(chrome_availability, "launch_windows", denied)
+    monkeypatch.setattr(chrome_availability, "popen_detached", lambda *a, **kw: pytest.fail("unsafe fallback"))
+    result = chrome_availability.ensure_browser(companion, mode, 2)
+    assert calls == [("test-chrome", mode)]
+    assert not result["launched"] and not result["success"]
+    assert result["state"] == "chrome_launch_failed"
+    assert "Open Chrome manually" in result["error"] and "setup_current_chrome" in result["error"]
 
 
 def test_launch_respects_current_profile_guard(monkeypatch, companion):

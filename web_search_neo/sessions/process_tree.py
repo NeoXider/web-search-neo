@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from typing import Any
 
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -33,22 +34,67 @@ class _ProcessEntry(ctypes.Structure):
                 ("exe", ctypes.c_wchar * 260)]
 
 
+def _windows_api() -> Any:
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    kernel.OpenProcess.argtypes = (ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong)
+    kernel.GetProcessTimes.argtypes = (ctypes.c_void_p,) + (ctypes.POINTER(_FileTime),) * 4
+    kernel.CloseHandle.argtypes = (ctypes.c_void_p,)
+    kernel.TerminateProcess.argtypes = (ctypes.c_void_p, ctypes.c_uint)
+    kernel.WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_ulong)
+    kernel.WaitForSingleObject.restype = ctypes.c_ulong
+    return kernel
+
+
+def _handle_stamp(kernel: Any, handle: Any) -> str | None:
+    times = [_FileTime() for _ in range(4)]
+    if not kernel.GetProcessTimes(handle, *(ctypes.byref(item) for item in times)):
+        return None
+    return f"win:{(times[0].high << 32) | times[0].low}"
+
+
 def _windows_started_at(pid: int) -> str | None:
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.OpenProcess.restype = ctypes.c_void_p
-    kernel32.OpenProcess.argtypes = (ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong)
-    kernel32.GetProcessTimes.argtypes = (ctypes.c_void_p,) + (ctypes.POINTER(_FileTime),) * 4
-    kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
-    handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    kernel = _windows_api()
+    handle = kernel.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not handle:
         return None
     try:
-        times = [_FileTime() for _ in range(4)]
-        if not kernel32.GetProcessTimes(handle, *(ctypes.byref(item) for item in times)):
-            return None
-        return f"win:{(times[0].high << 32) | times[0].low}"
+        return _handle_stamp(kernel, handle)
     finally:
-        kernel32.CloseHandle(handle)
+        kernel.CloseHandle(handle)
+
+
+def driver_stamp(process: Any) -> str | None:
+    """Read the launcher's retained Popen handle, or the parked service's saved stamp."""
+    handle = getattr(process, "_handle", None)
+    if handle is not None:
+        return _handle_stamp(_windows_api(), int(handle))
+    return getattr(process, "stamp", None)
+
+
+def terminate_verified(pid: int, expected: str) -> str | None:
+    """Check and terminate on one handle. A numeric PID can be reused between calls."""
+    kernel = _windows_api()
+    # PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    handle = kernel.OpenProcess(0x0001 | 0x00100000 | _PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        # ERROR_INVALID_PARAMETER means the process has already gone.
+        return None if ctypes.get_last_error() == 87 else f"cannot open PID {pid} for verified cleanup"
+    try:
+        if not expected or _handle_stamp(kernel, handle) != expected:
+            return f"PID {pid} changed or could not be verified"
+        state = kernel.WaitForSingleObject(handle, 0)
+        if state == 0:
+            return None
+        if state != 258:  # WAIT_TIMEOUT means this process is still alive.
+            return f"cannot verify the state of PID {pid}"
+        if not kernel.TerminateProcess(handle, 1) and kernel.WaitForSingleObject(handle, 0) != 0:
+            return f"cannot terminate PID {pid}"
+        if kernel.WaitForSingleObject(handle, 1000) != 0:
+            return f"exit of PID {pid} could not be verified"
+        return None
+    finally:
+        kernel.CloseHandle(handle)
 
 
 def started_at(pid: Any) -> str | None:
@@ -145,6 +191,8 @@ def windows_table() -> dict[int, tuple[int, str]] | None:
         while more:
             table[int(entry.pid)] = (int(entry.parent), str(entry.exe))
             more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+        if ctypes.get_last_error() != 18:  # Only ERROR_NO_MORE_FILES ends a complete snapshot.
+            return None
     finally:
         kernel32.CloseHandle(snapshot)
     return table
@@ -182,26 +230,70 @@ def children(pid: Any, *, table: dict[int, tuple[int, str]] | None = None,
     return [(child, exe) for child, exe in listed if younger_or_unknown(stamp_of(child), parent_stamp)]
 
 
+def _snapshot_cutoff() -> int:
+    # FILETIME ticks since 1601. A PID born after the snapshot began cannot
+    # safely be associated with an edge in the table we are about to read.
+    return time.time_ns() // 100 + 116444736000000000
+
+
+def _windows_order(stamp: str | None) -> int | None:
+    return _order(stamp) if isinstance(stamp, str) and stamp.startswith("win:") else None
+
+
+def chrome_child(driver_pid: int, driver_stamp: str | None) -> tuple[int | None, str | None]:
+    """Record the exact identity checked against the driver, without a second PID lookup."""
+    parent = _windows_order(driver_stamp)
+    if parent is None:
+        return None, None
+    cutoff = _snapshot_cutoff()
+    table = windows_table()
+    if not table or driver_pid not in table or started_at(driver_pid) != driver_stamp:
+        return None, None
+    for pid, name in _listed_children(driver_pid, table):
+        if "chrome" in name.lower() and "driver" not in name.lower():
+            stamp = started_at(pid)
+            child = _windows_order(stamp)
+            if child is not None and parent <= child <= cutoff:
+                return pid, stamp
+    return None, None
+
+
 def family(pid: int, *, table: dict[int, tuple[int, str]] | None = None,
            stamp_of: Any = None) -> list[tuple[int, str | None]] | None:
-    """``pid`` and every real descendant, parents before children, each with its start stamp.
+    """Windows cleanup tree, parents first. An unknown stamp marks a skipped subtree.
 
-    None when the process table cannot be read at all (then nobody can tell a
-    child from a stranger, and the caller must decide how careful to be).
+    None means no snapshot, [] means a missing or unverifiable root. Both
+    prohibit PID-based cleanup. Merely listing children for diagnostics follows
+    the more permissive rules in children().
     """
     stamp_of = stamp_of or started_at
-    if table is None and sys.platform == "win32":
+    cutoff = _snapshot_cutoff()
+    if table is None:
         table = windows_table()
         if table is None:
             return None
-    out: list[tuple[int, str | None]] = []
-    seen: set[int] = set()
-    frontier = [int(pid)]
-    while frontier and len(out) < MAX_FAMILY:
-        current = frontier.pop(0)
-        if current in seen:
+    if pid not in table:
+        return []
+    root = stamp_of(pid)
+    start = _windows_order(root)
+    if start is None or start > cutoff:
+        return []
+    out = [(pid, root)]
+    seen = {pid}
+    for parent, parent_stamp in out:
+        born = _windows_order(parent_stamp)
+        if born is None:
             continue
-        seen.add(current)
-        out.append((current, stamp_of(current)))
-        frontier.extend(child for child, _exe in children(current, table=table, stamp_of=stamp_of))
+        for child, _exe in _listed_children(parent, table):
+            if child in seen:
+                continue
+            seen.add(child)
+            if len(out) >= MAX_FAMILY:
+                out.append((child, None))
+                return out
+            stamp = stamp_of(child)
+            when = _windows_order(stamp)
+            if when is not None and when < born:
+                continue  # An older process belongs to a previous holder of the parent PID.
+            out.append((child, stamp if when is not None and when <= cutoff else None))
     return out

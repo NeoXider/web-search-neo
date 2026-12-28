@@ -168,9 +168,9 @@ def test_the_solver_layers_are_leaf_modules_without_browser_imports():
 def test_changelog_and_docs_carry_the_new_names():
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "## 1.27.0" in changelog
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    reference = (ROOT / "docs/reference.md").read_text(encoding="utf-8")
     for name in ("captcha_challenge", "rejected_by", "probe_journal", "dry_run", "undo"):
-        assert name in readme, f"README does not document {name}"
+        assert name in reference, f"Reference does not document {name}"
     install = (ROOT / "INSTALL.md").read_text(encoding="utf-8")
     assert "Migrating to 1.27" in install
 

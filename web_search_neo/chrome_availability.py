@@ -12,6 +12,7 @@ import time
 from typing import Any, Literal
 
 from web_search_neo.bridge_auth import token_path
+from web_search_neo.chrome_launch import launch_windows
 from web_search_neo.process_probe import popen_detached
 from web_search_neo.sessions.file_lock import exclusive
 from web_search_neo.sessions.process_tree import windows_table
@@ -122,18 +123,14 @@ def chrome_executable() -> str | None:
 
 
 def _spawn(executable: str, window_mode: WindowMode) -> None:
+    if sys.platform == "win32":
+        launch_windows(executable, window_mode)
+        return
     command = [executable]
-    windows = sys.platform == "win32"
-    kwargs: dict[str, Any] = {}
-    if windows and window_mode == "minimized":
-        startup = subprocess.STARTUPINFO()
-        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startup.wShowWindow = 7  # SW_SHOWMINNOACTIVE
-        kwargs["startupinfo"] = startup
     if window_mode == "hidden":
         command.append("--no-startup-window")
-    popen_detached(command, windows=windows, windows_flags=subprocess.DETACHED_PROCESS if windows else 0,
-                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs)
+    popen_detached(command, windows=False, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def _launch_error(state: str, message: str, port: int) -> dict[str, Any]:

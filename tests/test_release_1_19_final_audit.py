@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class _Process:
     def __init__(self, pid=4242, exit_code=None):
         self.pid = pid
+        self.stamp = "win:1"
         self.exit_code = exit_code
         self.killed = False
 
@@ -168,7 +169,7 @@ def test_posix_without_pgrep_or_proc_says_so(monkeypatch, tmp_path, caplog):
     assert any("could not be listed" in record.getMessage() for record in caplog.records)
 
 
-def test_windows_taskkill_failure_is_a_problem_and_cleanup_still_runs(monkeypatch):
+def test_windows_termination_failure_is_a_problem_and_cleanup_still_runs(monkeypatch):
     forgotten: list[str] = []
     monkeypatch.setattr(browser_tools, "_sessions", {})
     monkeypatch.setattr(browser_tools.request_mocks, "forget", forgotten.append)
@@ -177,25 +178,23 @@ def test_windows_taskkill_failure_is_a_problem_and_cleanup_still_runs(monkeypatc
     monkeypatch.setattr(script_guard.process_tree, "family", lambda pid: [(pid, "win:1")])
 
     def missing(*_args, **_kwargs):
-        raise FileNotFoundError(2, "The system cannot find the file specified", "taskkill")
+        raise PermissionError("Process handle denied")
 
-    monkeypatch.setattr(script_guard.subprocess, "run", missing)
+    monkeypatch.setattr(script_guard.process_tree, "terminate_verified", missing)
     process = _Process(777)
-    browser_tools._sessions["taskkill-missing"] = browser_tools.BrowserSession(
+    browser_tools._sessions["termination-failed"] = browser_tools.BrowserSession(
         driver=_HungDriver(process), headless=True, profile_mode="temporary")
-    answer = browser_tools.close_session("taskkill-missing")
+    answer = browser_tools.close_session("termination-failed")
     assert answer["forced"] and "could not be stopped" in answer["warning"]
-    assert answer["released"] is False and forgotten == ["taskkill-missing"] and process.killed
+    assert answer["released"] is False and forgotten == ["termination-failed"] and not process.killed
 
 
-def test_windows_taskkill_exit_code_is_reported(monkeypatch):
+def test_windows_unconfirmed_stop_is_reported(monkeypatch):
     from web_search_neo.sessions import process_tree
     monkeypatch.setattr(script_guard, "os", types.SimpleNamespace(name="nt", path=os.path))
     monkeypatch.setattr(process_tree, "family", lambda pid: [(777, "win:1")])
-    monkeypatch.setattr(process_tree, "still_running", lambda pid, stamp: True)  # taskkill did not stop it
-    monkeypatch.setattr(script_guard.subprocess, "run", lambda args, **k: subprocess.CompletedProcess(
-        args, 128, stdout="", stderr="ERROR: The process \"777\" not found."))
-    assert "taskkill exited with 128" in script_guard._kill_tree(777, _Process(777))
+    monkeypatch.setattr(process_tree, "terminate_verified", lambda pid, stamp: "unconfirmed exit")
+    assert "unconfirmed exit" in script_guard._kill_tree(777, _Process(777))
 
 
 def test_windows_kill_names_only_real_descendants(monkeypatch):
@@ -206,18 +205,14 @@ def test_windows_kill_names_only_real_descendants(monkeypatch):
     stamps = {100: "win:500", 200: "win:600", 300: "win:700", 999: "win:10"}
     monkeypatch.setattr(process_tree, "windows_table", lambda: table)
     monkeypatch.setattr(process_tree, "started_at", lambda pid: stamps.get(pid))
-    # The mock taskkill reports success, so all simulated descendants exited.
-    # Never query unrelated real PIDs or load kernel32 on a Linux runner.
-    monkeypatch.setattr(process_tree, "_windows_exited", lambda pid: True)
-    from types import SimpleNamespace
-    monkeypatch.setattr(process_tree, "sys", SimpleNamespace(platform="win32"))
-    monkeypatch.setattr(script_guard, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(script_guard, "os", types.SimpleNamespace(name="nt"))
     sent = []
-    monkeypatch.setattr(script_guard.subprocess, "run",
-                        lambda args, **k: sent.append(args) or subprocess.CompletedProcess(args, 0, "", ""))
-    assert script_guard._kill_tree(100, _Process(100)) is None
-    assert sent == [["taskkill", "/F", "/PID", "300", "/PID", "200", "/PID", "100"]]
-    assert "/T" not in sent[0] and "999" not in sent[0]
+    monkeypatch.setattr(process_tree, "terminate_verified", lambda pid, stamp: sent.append((pid, stamp)))
+    process = _Process(100)
+    process.stamp = stamps[100]
+    assert script_guard._kill_tree(100, process) is None
+    assert sent == [(300, "win:700"), (200, "win:600"), (100, "win:500")]
+    assert not process.killed
 
 
 def test_an_exited_chromedriver_is_not_killed_only_its_profile_removed(monkeypatch, tmp_path):

@@ -497,43 +497,41 @@ def _has_exited(process: Any) -> bool:
         return False
 
 
-def _kill_tree(pid: int, process: Any) -> str | None:
-    """Kill chromedriver and everything it started (Chrome, its renderers, the frozen tab).
+def _kill_windows_tree(pid: int, expected: str | None) -> str | None:
+    if not expected:
+        return f"cannot verify the original identity of PID {pid}"
+    members = process_tree.family(pid)
+    if not members or members[0] != (pid, expected):
+        return f"cannot verify the process tree of PID {pid}"
+    issues = []
+    for member, stamp in reversed(members):
+        if not stamp:
+            issues.append(f"skipped unverified subtree at PID {member}")
+            continue
+        problem = process_tree.terminate_verified(member, stamp)
+        if problem:
+            issues.append(problem)
+    return "; ".join(issues) or None
 
-    Windows: the tree is collected first from one process snapshot, keeping only
-    real descendants (a process older than its listed parent sits behind a reused
-    pid and is somebody else's - the owner's Chrome, say), and exactly those pids
-    are given to ``taskkill /F``, deepest first; ``taskkill /T`` would follow the
-    stale parent ids too. Only when no snapshot can be read at all is ``/T`` the
-    fallback. POSIX: the descendants are collected first (a killed
-    parent orphans them, and they could no longer be found) - with ``pgrep -P``,
-    or from ``/proc`` where there is no pgrep - then every one is killed; a
-    process group is not used, because chromedriver shares the server's own group.
-    Returns what could not be done, so a partial kill is never reported as a stop.
-    """
+
+def _kill_tree(pid: int, process: Any, *, expected_stamp: str | None = None) -> str | None:
+    """Stop only a verified Windows tree. POSIX collects descendants before orphaning them."""
     problem: str | None = None
     try:
         if os.name == "nt":
-            members = process_tree.family(int(pid))
-            targets = [str(member) for member, _stamp in reversed(members)] if members else [str(pid)]
-            command = ["taskkill", "/F"] + [part for target in targets for part in ("/PID", target)]
-            if members is None:
-                command.append("/T")  # no snapshot: nothing to tell children from strangers by
-            done = subprocess.run(command, capture_output=True, text=True,
-                                  timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            survivors = [member for member, stamp in members or [] if process_tree.still_running(member, stamp)]
-            if done.returncode != 0 and (survivors or not members):
-                problem = (f"taskkill exited with {done.returncode} for chromedriver {pid}: "
-                           f"{(done.stderr or done.stdout or '').strip()[:300]}")
+            if process is not None:
+                expected_stamp = process_tree.driver_stamp(process) if process.pid == pid else None
+            problem = _kill_windows_tree(int(pid), expected_stamp)
         else:
             problem = _kill_posix_tree(int(pid))
     except (OSError, subprocess.SubprocessError) as exc:
         problem = (f"the browser started by chromedriver {pid} could not be stopped "
                    f"({type(exc).__name__}: {exc})")
-    try:
-        process.kill()
-    except Exception:
-        pass
+    if os.name != "nt":
+        try:
+            process.kill()
+        except Exception:
+            pass
     if problem:
         logger.warning("Forced stop of a frozen browser: %s", problem)
     return problem
@@ -630,13 +628,13 @@ def _remove_scoped_profile(profile_dir: str, profile_mode: str = "temporary") ->
     return profile_dir
 
 
-def kill_process_tree(pid: int) -> str | None:
+def kill_process_tree(pid: int, *, expected_stamp: str | None = None) -> str | None:
     """Kill ``pid`` and every process it started; what could not be done, or None.
 
     For a browser parked with persist=true that is being retired: the caller has
     already proven that ``pid`` is still the process it recorded.
     """
-    return _kill_tree(pid, None)
+    return _kill_tree(pid, None, expected_stamp=expected_stamp)
 
 
 def remove_scoped_profile(profile_dir: str, profile_mode: str = "temporary") -> str | None:

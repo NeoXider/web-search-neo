@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.36.2
+
+- On Windows, starting the user's usual Chrome profile now requires a launcher outside all Windows jobs. If the host prevents isolation, open Chrome manually and run `setup_current_chrome`.
+- Windows cleanup checks the recorded start time and stops each managed process through the same handle. It skips processes whose identity cannot be verified.
+
 ## 1.36.1
 
 - The CLI daemon supports `serve --in-process` in the WSN Python environment. One process runs the socket server and MCP tools on a persistent event loop. An authenticated ping reports readiness without extending the idle timeout.

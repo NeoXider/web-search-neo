@@ -2,7 +2,7 @@
 
 This guide installs the MCP server from source and connects it to LM Studio or another stdio-compatible MCP client.
 
-It describes version 1.36.1. The Python package, the server, and the bundled Chrome
+It describes version 1.36.2. The Python package, the server, and the bundled Chrome
 companion carry that same version, and the bridge only accepts a companion that speaks the
 current handshake (bridge protocol 2, since 1.15.0) — see [Updating](#updating) if an older one is already
 installed.
@@ -240,7 +240,7 @@ Earlier revisions tried to perform those clicks for you through Windows UI Autom
 code is gone. It depended on the interface language, on which window happened to have focus,
 and on a folder picker that the automation backend does not even enumerate.
 
-The bundled companion is version 1.36.1 and declares six permissions: `alarms`, `debugger`,
+The bundled companion is version 1.36.2 and declares six permissions: `alarms`, `debugger`,
 `notifications`, `storage`, `tabs`, and `tabGroups`. There are no content scripts and no `host_permissions`;
 page access comes from `debugger`, which attaches the Chrome DevTools Protocol to the tabs
 the agent drives. `alarms` exists because Chrome suspends an idle MV3 service worker after
@@ -301,6 +301,13 @@ needs to open a normal window before a current-Chrome session can open a tab.
 Windows also supports `window_mode:"minimized"` with `launch_chrome` or
 `open` with `profile_mode:"current", auto_launch:true`. Use normal startup
 only when the user requests a visible launch.
+
+On Windows, the MCP host may place its processes in a job that ends when the
+client closes. Before starting your usual profile, the launcher verifies that
+it is outside all Windows jobs. If you see `chrome_launch_failed` because
+Windows denied or could not verify isolation, open Chrome yourself from the
+Start menu, then run `setup_current_chrome`. You can leave an existing Chrome
+session running.
 
 For the separate CLI daemon, run
 `python scripts/mcp_cli.py serve --port 47811 --idle-timeout 0` to disable idle
@@ -440,6 +447,11 @@ work; it is documented because the file exists on your disk.
 is a disposable, headless Chrome with its own profile and storage: no logins of yours, no
 extensions, no cache from earlier runs, and it closes with its session. It needs no
 companion. Per-session `user_agent`, `timezone`, `locale` and `geolocation` apply here.
+
+When cleaning up a managed browser, Web Search Neo checks process ownership
+before stopping it. If ownership cannot be established, leave your personal
+Chrome running and inspect the managed session's profile and process details
+before closing anything manually.
 
 ### Disposable browser
 
@@ -785,7 +797,7 @@ or when `setup_current_chrome` answered `self_update: "unsupported"` or `"timeou
    very directory **Load unpacked** points at, then reload the extension. Restarting the
    daemon does not help and never did after the daemon learned to re-read the token file:
    it already fetches the current secret from disk before calling anything a mismatch.
-3. Check the card's version. It must read 1.36.1 once the reload has taken. A build older
+3. Check the card's version. It must read 1.36.2 once the reload has taken. A build older
    than 1.15.0 speaks bridge protocol 1 and is refused with `Expected Web Search Neo bridge
    protocol 2; update and reload the companion`; a newer one that is merely behind still
    connects, but Chrome only picks up the new manifest on reload.

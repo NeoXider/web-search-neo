@@ -279,7 +279,7 @@ fallback.
 
 **Automatic updates.** In an editable git checkout the MCP worker and the bridge daemon check upstream in the background (every 5 minutes by default, first check 15 seconds after start) and run the same detached `--update` as the Update button, only while nothing is being driven: no active tool call, no held tabs, no open current-Chrome sessions and no bridge claims. The update pulls fast-forward-only, reinstalls when an install spec changed, starts a fresh bridge daemon and reloads the companion. The MCP stdio server also runs a supervisor around its Python worker: after an update that changed Python files the worker is replaced in place, the MCP handshake is replayed and clients get `notifications/tools/list_changed`, so the session survives without restarting Claude Code or the harness. Installed wheels are left alone. Set `WEB_SEARCH_NEO_AUTO_UPDATE=0` (or `false`/`off`/`no`) to disable periodic updates, the daemon watcher and the supervisor; `WEB_SEARCH_NEO_AUTO_UPDATE_INTERVAL`, `WEB_SEARCH_NEO_AUTO_UPDATE_INITIAL` and `WEB_SEARCH_NEO_AUTO_UPDATE_WAIT` tune the timing in seconds, and watcher actions are recorded in `~/.web-search-neo/auto-update.log` (applied updates still land in `~/.web-search-neo/update.log`).
 
-The bundled companion is version 1.36.1 (`tabs.quietUnload` is described in
+The bundled companion is version 1.36.2 (`tabs.quietUnload` is described in
 "Dialogs, downloads, navigation"): reload it once for that to be live, with Reload
 on its card at `chrome://extensions` or by restarting Chrome. Chrome does not refresh an unpacked
 extension by itself, but from 1.3.1 the server does it instead: the worker
@@ -326,6 +326,15 @@ reuses a running Chrome without opening a window. With `normal_windows:0`, the
 user needs to open a normal window before a current-Chrome session can open a tab.
 Windows also supports `window_mode:"minimized"`. Request `window_mode:"normal"`
 only when the user asks for a visible launch.
+
+On Windows, `launch_chrome` and `open` with `auto_launch:true` start the
+default profile through a short-lived helper. The helper must be outside
+every Windows job before it starts Chrome. It exits before the server
+reports that Chrome launched, so the browser has no live parent linking
+it to the MCP process tree. If Windows refuses job separation or the
+membership check fails, the server reports `chrome_launch_failed`.
+Start Chrome manually from the Start menu and run `setup_current_chrome`.
+These checks apply to startup only. An already running Chrome stays open.
 
 ### Dynamic companion widget
 
@@ -911,8 +920,10 @@ profile, the window it drove) instead of quit, and a later server continues it
 with `reattach` or `open` + `persist: true`, on the same page and cookies. A record
 is never taken over while another server holds that session live, and nothing is
 killed on a pid whose start stamp no longer matches. All records in the same registry share one background watchdog. If its server dies without parking, the watchdog parks the record
-and starts the parked TTL. A fresh marked profile remains recoverable even when its
-browser process is dead. Cleanup happens only after the parked
+and starts the parked TTL. On Windows, cleanup checks the recorded process
+start time and stops the process through the same handle. If an ID was reused
+or the identity cannot be verified, cleanup skips that process.
+A fresh marked profile remains recoverable even when its browser process is dead. Cleanup happens only after the parked
 `WEB_SEARCH_NEO_PARKED_SESSION_TTL` expires or an explicit `close`, with ownership,
 marker and process-death proof. When the
 MCP client runs the server inside a Windows job object that ends every child with
