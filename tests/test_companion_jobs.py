@@ -60,6 +60,30 @@ def test_an_idle_tab_the_agent_opened_is_closed_and_nothing_else() -> None:
 
 
 @requires_node
+def test_sweep_retries_a_protected_agent_tab_after_popup_read() -> None:
+    outcome = _node_worker_eval(
+        """
+        await globalThis.__sleep(50);
+        await globalThis.__message({type: "companion.agentTabs"});
+        const before = [...globalThis.__removed];
+        chrome.debugger.getTargets = async () => [];
+        globalThis.__fire("alarm", {name: "agent-activity-sweep"});
+        await globalThis.__sleep(60);
+        return {before, after: globalThis.__removed};
+        """,
+        prelude=_JOBS_WORLD + """
+        chrome.debugger.getTargets = async () => [{tabId: 74, attached: true}];
+        const old = Date.now() - 61 * 60 * 1000;
+        globalThis.__seedSession({agent_activity: {activity: {
+          "74": {tabId: 74, at: old, agent: "a", pid: 1, method: "tabs.create", created: true},
+          "75": {tabId: 75, at: old, agent: "a", pid: 1, method: "cdp.send", created: false},
+        }, retired: []}});
+        """,
+    )
+    assert outcome == {"before": [], "after": [74]}
+
+
+@requires_node
 def test_a_jobs_report_lists_jobs_and_carries_stop_and_answers_back() -> None:
     outcome = _node_worker_eval(
         _WORKER_READY

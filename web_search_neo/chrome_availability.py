@@ -141,6 +141,25 @@ def _launch_error(state: str, message: str, port: int) -> dict[str, Any]:
             "error": message, "port": port}
 
 
+def _only_headless_windows() -> bool:
+    """Distinguish isolated game browsers from the companion's normal Chrome."""
+    if sys.platform != "win32":
+        return False
+    script = (
+        "$all = @(Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" -ErrorAction Stop); "
+        "$roots = @($all | Where-Object { $_.CommandLine -notmatch ' --type=' }); "
+        "if ($roots.Count -and !($roots | Where-Object { "
+        "$_.CommandLine -notmatch ' --headless(=| |$)' -or $_.CommandLine -notmatch ' --user-data-dir=' "
+        "})) { 'headless' }"
+    )
+    try:
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                                capture_output=True, timeout=4, creationflags=subprocess.CREATE_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0 and result.stdout.strip() == b"headless"
+
+
 def _start_default_profile(window_mode: WindowMode) -> None:
     if window_mode == "minimized" and sys.platform != "win32":
         raise ValueError('Minimized startup is available on Windows; use window_mode="normal" or "hidden".')
@@ -166,7 +185,9 @@ def ensure_browser(bridge: Any, window_mode: WindowMode, wait_seconds: float) ->
         try:
             with exclusive(token_path().with_name("chrome-launch"), timeout=max(0.0, deadline - time.monotonic())):
                 status = bridge.status(0)
-                if not status.get("connected") and chrome_running() is False:
+                if not status.get("connected") and (
+                    chrome_running() is False or (window_mode in {"hidden", "minimized"} and _only_headless_windows())
+                ):
                     _start_default_profile(window_mode)
                     launched = True
                     # Serialize startup until Chrome connects or the connection budget ends.

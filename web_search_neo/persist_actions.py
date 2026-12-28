@@ -104,6 +104,7 @@ def _register(session_id: str, session: Any) -> str | None:
                     "and reattach again (the parked browser keeps running)")
         browser_tools._sessions[session_id] = session
         browser_tools._sessions_condition.notify_all()
+    browser_tools._idle.start(browser_tools._idle_ttl_seconds())
     return None
 
 

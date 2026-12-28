@@ -115,19 +115,40 @@ function schedule(now) {
   }
   // A timer gives the exact active -> recent edge while the worker is alive;
   // the alarm is the fallback that outlives an evicted worker.
-  if (hasEntries) sweepTimer = setTimeout(() => sweep(), Math.min(wait + 50, 60000));
+  if (hasEntries) sweepTimer = setTimeout(() => sweep(), wait === 0 ? 60000 : Math.min(wait + 50, 60000));
 }
 
+// A protected tab can become eligible later. Keep its ownership across popup
+// reads and worker eviction until a sweep closes it or Chrome reports removal.
+function prune(now) {
+  const {map, expired} = expireActivity(activity, now, staleMs());
+  if (autoClose.enabled) {
+    for (const id of expired) {
+      if (activity[id]?.created) map[id] = activity[id];
+    }
+  }
+  activity = map;
+  for (const id of expired) if (!retired.has(id)) paint(id, now);
+  return expired.length;
+}
+
+let sweeping = false;
 export async function sweep(now = Date.now()) {
   await load();
-  await closeIdleTabs(now);
-  const {map, expired} = expireActivity(activity, now, staleMs());
-  activity = map;
-  for (const tabId of expired) paint(tabId, now);
-  for (const key of Object.keys(activity)) paint(Number(key), now);
-  persist();
-  schedule(now);
-  syncGroups(activity, now, phaseOf);
+  if (sweeping) return;
+  sweeping = true;
+  try {
+    await closeIdleTabs(now);
+    prune(now);
+    for (const key of Object.keys(activity)) {
+      if (!retired.has(Number(key))) paint(Number(key), now);
+    }
+    persist();
+    syncGroups(activity, now, phaseOf);
+  } finally {
+    sweeping = false;
+    schedule(now);
+  }
 }
 
 // Auto-close: a tab an agent opened and has not used for the set time is closed -
@@ -136,15 +157,23 @@ async function closeIdleTabs(now) {
   if (!autoClose.enabled || !chrome.tabs?.remove) return;
   const due = dueForClose(activity, now, staleMs());
   if (!due.length) return;
-  const attached = new Set((await chrome.debugger.getTargets())
-    .filter(target => target.attached).map(target => target.tabId));
+  let attached;
+  try {
+    attached = new Set((await chrome.debugger.getTargets())
+      .filter(target => target.attached).map(target => target.tabId));
+  } catch {
+    return;
+  }
   for (const tabId of due) {
     try {
       const tab = await chrome.tabs.get(tabId);
-      if (tab.active || tab.pinned || tab.audible || attached.has(tabId)) continue;
+      if (tab.active || tab.pinned || tab.audible || attached.has(tabId) || macroTabIds.has(tabId)) continue;
+      const current = activity[tabId];
+      if (!autoClose.enabled || !current?.created || now - current.at < staleMs()) continue;
       await chrome.tabs.remove(tabId);
     } catch (error) {
-      // Already gone: the entry is dropped below either way.
+      // A transient removal failure should not orphan the tab.
+      if (!/No tab with id|Invalid tab ID/i.test(String(error))) continue;
     }
     activity = forgetActivity(activity, tabId);
     retired.delete(tabId);
@@ -248,14 +277,11 @@ async function tabDetails(tabIds) {
 export async function agentTabs() {
   await load();
   const now = Date.now();
-  const {map, expired} = expireActivity(activity, now, staleMs());
-  if (expired.length) {
-    activity = map;
-    for (const tabId of expired) paint(tabId, now);
+  if (prune(now)) {
     persist();
     schedule(now);
   }
-  const ids = Object.values(activity).map(entry => entry.tabId);
+  const ids = Object.values(activity).filter(entry => phaseOf(entry, now) !== "expired").map(entry => entry.tabId);
   const details = await tabDetails(ids);
   for (const tabId of ids) if (details[tabId] === null) forget(tabId);
   const live = Object.fromEntries(Object.entries(activity).filter(([, e]) => details[e.tabId]));

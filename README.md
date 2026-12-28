@@ -360,7 +360,7 @@ fallback.
 
 **Automatic updates.** In an editable git checkout the MCP worker and the bridge daemon check upstream in the background (every 5 minutes by default, first check 15 seconds after start) and run the same detached `--update` as the Update button, only while nothing is being driven: no active tool call, no held tabs, no open current-Chrome sessions and no bridge claims. The update pulls fast-forward-only, reinstalls when an install spec changed, starts a fresh bridge daemon and reloads the companion. The MCP stdio server also runs a supervisor around its Python worker: after an update that changed Python files the worker is replaced in place, the MCP handshake is replayed and clients get `notifications/tools/list_changed`, so the session survives without restarting Claude Code or the harness. Installed wheels are left alone. Set `WEB_SEARCH_NEO_AUTO_UPDATE=0` (or `false`/`off`/`no`) to disable periodic updates, the daemon watcher and the supervisor; `WEB_SEARCH_NEO_AUTO_UPDATE_INTERVAL`, `WEB_SEARCH_NEO_AUTO_UPDATE_INITIAL` and `WEB_SEARCH_NEO_AUTO_UPDATE_WAIT` tune the timing in seconds, and watcher actions are recorded in `~/.web-search-neo/auto-update.log` (applied updates still land in `~/.web-search-neo/update.log`).
 
-The bundled companion is version 1.36.0 (`tabs.quietUnload` is described in
+The bundled companion is version 1.36.1 (`tabs.quietUnload` is described in
 "Dialogs, downloads, navigation"): reload it once for that to be live, with Reload
 on its card at `chrome://extensions` or by restarting Chrome. Chrome does not refresh an unpacked
 extension by itself, but from 1.3.1 the server does it instead: the worker
@@ -1196,8 +1196,11 @@ defaults to 30 (`0` or `unlimited` removes it), the companion popup carries a us
 and `WEB_SEARCH_NEO_MAX_SESSIONS` in the server's environment overrides both. The
 refusal at the cap names the setting and lists every holder - session, agent, tab,
 age, idle time, busy flag and last URL. Sessions idle past
-`WEB_SEARCH_NEO_SESSION_IDLE_TTL` (default 30 minutes) are reaped when the cap is
-hit, and `close_all` with `scope="all"` and `idle_for_seconds` releases orphaned
+`WEB_SEARCH_NEO_SESSION_IDLE_TTL` (default 30 minutes, zero disables it) are checked
+every minute and at capacity. Busy sessions and active macro jobs are protected.
+Periodic cleanup detaches from personal Chrome. The companion handles closing
+agent-created tabs according to the popup setting, retrying temporarily protected tabs.
+`close_all` with `scope="all"` and `idle_for_seconds` releases orphaned
 slots explicitly without touching anything in use.
 
 Pass `agent_label` on `open` or `attach_tab` and the session records who opened
@@ -2045,13 +2048,16 @@ connector. `call` and `run` start a server per invocation (a cold start is about
 sessions end with it). For iterative work keep one server alive:
 
 ```
-python scripts/mcp_cli.py serve --port 47811 --idle-timeout 0
+python scripts/mcp_cli.py serve --in-process --port 47811 --idle-timeout 1800
 python scripts/mcp_cli.py send web_action '{"actions":[{"action":"open","url":"https://example.com","session_id":"s","profile_mode":"isolated"}]}'
 python scripts/mcp_cli.py send web_info '{"topic":"screenshot","params":{"session_id":"s"}}'
 python scripts/mcp_cli.py repl                         # one "tool json" per line
 python scripts/mcp_cli.py stop
 ```
 
+Use the WSN virtual environment for `--in-process`. It runs the CLI listener and
+tools in one process by default in this checkout's virtual environment. Select
+`--no-in-process` for the supervised stdio worker with live updates.
 `serve --idle-timeout` uses seconds and defaults to 1800. Use 0 to keep the CLI
 daemon running until it is stopped. Active requests and background macro jobs
 keep it alive. If `send` finds no daemon, it prints the startup command for

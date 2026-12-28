@@ -588,6 +588,20 @@ def test_idle_sessions_are_reaped_but_fresh_ones_survive(monkeypatch):
     assert "fresh" in browser_tools._sessions
 
 
+def test_periodic_idle_release_protects_macros_and_leaves_tab_policy_to_chrome(monkeypatch):
+    from web_search_neo import macro_jobs
+
+    monkeypatch.setenv("WEB_SEARCH_NEO_SESSION_IDLE_TTL", "60")
+    monkeypatch.setattr(macro_jobs, "_JOBS", {"job": {"state": "waiting", "sessions": ["busy"]}})
+    driver = _Tab(10)
+    for session in [_register("idle", driver), _register("busy", _Tab(11))]:
+        session.last_used = time.monotonic() - 120
+    assert browser_tools._drop_idle_sessions(periodic=True) == ["idle"]
+    assert "busy" in browser_tools._sessions
+    assert "close_tab" not in driver.calls
+    assert "idle" not in browser_tools._pending_sessions
+
+
 def test_idle_sweep_is_disabled_by_zero_ttl(monkeypatch):
     monkeypatch.setenv("WEB_SEARCH_NEO_SESSION_IDLE_TTL", "0")
     old = _register("ancient", _Tab(1))

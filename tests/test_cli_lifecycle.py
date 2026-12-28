@@ -10,6 +10,20 @@ import pytest
 from scripts import mcp_cli
 
 
+def test_local_runtime_preserves_mcp_results_and_loop():
+    from web_search_neo.cli_runtime import LocalClient
+
+    client = LocalClient()
+    try:
+        assert client.call("web_info", {"topic": "actions"})["content"]
+        error = client.call("web_action", {"actions": [{"action": "missing_action"}]})
+        assert error["isError"] and error["content"]
+        assert client.loop.is_running()
+    finally:
+        client.close()
+    assert not client.thread.is_alive()
+
+
 def test_send_forwards_client_attach_env_without_overriding_explicit_values(monkeypatch, capsys):
     seen = []
     monkeypatch.setenv("WSN_ATTACH_TIMEOUT", "240")
@@ -33,7 +47,7 @@ def test_send_forwards_client_attach_env_without_overriding_explicit_values(monk
 ])
 def test_serve_cli_accepts_timeout_in_seconds_and_legacy_minutes(monkeypatch, flags, expected):
     seen = []
-    monkeypatch.setattr(mcp_cli, "serve", lambda port, out, seconds: seen.append(seconds) or 0)
+    monkeypatch.setattr(mcp_cli, "serve", lambda port, out, seconds, **kw: seen.append(seconds) or 0)
     monkeypatch.setattr(sys, "argv", ["mcp_cli.py", "serve", *flags])
     assert mcp_cli.main() == 0
     assert seen == [expected]
@@ -85,6 +99,7 @@ def test_idle_timeout_respects_active_requests_and_zero(monkeypatch, tmp_path, c
         daemon = pool.submit(mcp_cli.serve, port, tmp_path, idle_timeout)
         try:
             assert ready.wait(3)
+            assert mcp_cli.send(port, {"op": "ping"}, 3)["ready"]
             call = pool.submit(mcp_cli.send, port, {"tool": "web_info"}, 3)
             assert started.wait(3)
             with pytest.raises(FutureTimeout):

@@ -284,6 +284,16 @@ def _active_local() -> list[dict[str, Any]]:
     return [job for job in _JOBS.values() if job["state"] in ACTIVE]
 
 
+def active_sessions() -> set[str]:
+    """Include paused questions and delays between macro steps."""
+    names = set()
+    for job in list(_JOBS.values()):
+        if job["state"] in ACTIVE:
+            names.add(job.get("session") or "default")
+            names.update(job.get("sessions") or [])
+    return names
+
+
 def _ensure_watcher() -> None:
     task = _WATCHER.get("task")
     if task is None or task.done():

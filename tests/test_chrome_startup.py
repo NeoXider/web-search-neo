@@ -115,6 +115,14 @@ def test_launch_chrome_action_launches_once_and_checks_readiness(monkeypatch, co
     assert started == [("test-chrome", "hidden")]
 
 
+def test_hidden_start_ignores_isolated_headless_games(monkeypatch, companion):
+    monkeypatch.setattr(chrome_availability, "chrome_running", lambda: True)
+    monkeypatch.setattr(chrome_availability, "_only_headless_windows", lambda: True)
+    monkeypatch.setattr(chrome_availability, "_start_default_profile", lambda mode: setattr(companion, "connected", True))
+    result = chrome_availability.ensure_browser(companion, "hidden", 2)
+    assert result["launched"] and result["success"]
+
+
 def test_launch_waits_for_an_existing_chrome_without_spawning(monkeypatch, companion):
     waited = []
     original = companion.status

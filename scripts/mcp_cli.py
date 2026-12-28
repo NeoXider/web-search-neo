@@ -327,7 +327,7 @@ def _content_parts(result: dict, out_dir: Path, counter: list[int]) -> list[dict
     return parts
 
 
-def serve(port: int, out_dir: Path, idle_timeout: float) -> int:
+def serve(port: int, out_dir: Path, idle_timeout: float, *, in_process: bool = False) -> int:
     """Keep one server alive and answer one JSON request per TCP connection.
 
     Order matters: the port is bound first (a busy port is an error, and on
@@ -336,7 +336,7 @@ def serve(port: int, out_dir: Path, idle_timeout: float) -> int:
     fails, so neither a stray token nor a child process outlives the daemon.
     """
     token = ""
-    client: StdioClient | None = None
+    client = None
     lock = threading.Lock()
     counter = [0]
     activity_lock = threading.Lock()
@@ -359,6 +359,9 @@ def serve(port: int, out_dir: Path, idle_timeout: float) -> int:
             with activity_lock:
                 if stopping.is_set():
                     self.wfile.write(b'{"error": "daemon is stopping"}\n')
+                    return
+                if request.get("op") == "ping":
+                    self.wfile.write(json.dumps({"ready": True, "pid": os.getpid()}).encode() + b"\n")
                     return
                 active += 1
             answer: dict[str, Any]
@@ -400,7 +403,13 @@ def serve(port: int, out_dir: Path, idle_timeout: float) -> int:
     serving = False
     try:
         token = _write_token(port)
-        client = StdioClient()
+        if in_process:
+            if str(ROOT) not in sys.path:
+                sys.path.insert(0, str(ROOT))
+            from web_search_neo.cli_runtime import LocalClient
+            client = LocalClient()
+        else:
+            client = StdioClient()
         last_used = time.monotonic()
         threading.Thread(target=server.serve_forever, daemon=True).start()
         serving = True
@@ -411,11 +420,12 @@ def serve(port: int, out_dir: Path, idle_timeout: float) -> int:
                 candidate = last_used if idle_timeout and not active and time.monotonic() - last_used >= idle_timeout else None
             if candidate is not None:
                 # A background macro job lives in the server child: idling out would kill it mid-run.
-                busy = _jobs_running(client, lock)
+                busy = client.busy() if in_process else _jobs_running(client, lock)
                 with activity_lock:
                     if not active and last_used == candidate:
                         if busy:
-                            last_used = time.monotonic()
+                            # Recheck soon after a long macro or session expires.
+                            last_used = time.monotonic() - max(0, idle_timeout - 60)
                         else:
                             stopping.set()
                             print(f"Idle for {idle_timeout:g}s, stopping. Use --idle-timeout 0 to stay up.", flush=True)
@@ -441,7 +451,7 @@ def _jobs_running(client: "StdioClient | None", lock: threading.Lock) -> bool:
         result = client.call("web_action", {"actions": [{"action": "macro", "op": "jobs"}]})
         text = next((part.get("text", "") for part in result.get("content", []) if part.get("type") == "text"), "{}")
         jobs = (json.loads(text).get("results") or [{}])[0].get("data", {}).get("jobs", [])
-        return any(job.get("state") in ("starting", "running") for job in jobs)
+        return any(job.get("state") in ("starting", "running", "waiting") for job in jobs)
     except Exception:
         return False
     finally:
@@ -570,6 +580,9 @@ def main() -> int:
     run.add_argument("script", help="path to the steps JSON, or - for stdin")
     run.add_argument("--out-dir", type=Path)
     daemon = sub.add_parser("serve", help="keep one server alive for send/repl")
+    daemon.add_argument("--in-process", action=argparse.BooleanOptionalAction,
+                        default=Path(sys.prefix).resolve() == (ROOT / ".venv").resolve(),
+                        help="run tools in this process (default inside the WSN venv)")
     daemon.add_argument("--port", type=int, default=DEFAULT_PORT)
     daemon.add_argument("--out-dir", type=Path, default=ROOT / "downloads" / "cli")
     idle = daemon.add_mutually_exclusive_group()
@@ -611,7 +624,7 @@ def main() -> int:
             seconds = 1800 if ns.idle_minutes is None else ns.idle_minutes * 60
         if not math.isfinite(seconds) or seconds < 0:
             daemon.error("idle timeout must be a nonnegative finite number")
-        return serve(ns.port, ns.out_dir, seconds)
+        return serve(ns.port, ns.out_dir, seconds, in_process=ns.in_process)
     if ns.command == "send":
         args = _send_arguments(ns.tool, _arguments(ns.args))
         return _print_answer(send(ns.port, {"tool": ns.tool, "args": args}, ns.timeout))

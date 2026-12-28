@@ -144,6 +144,21 @@ def test_worker_tick_restarts_only_when_idle_without_sessions(monkeypatch):
     assert none["action"] == "none"
 
 
+def test_auto_update_waits_for_an_isolated_browser_or_waiting_macro(monkeypatch):
+    from web_search_neo import browser_tools, macro_jobs, mcp_compat
+
+    monkeypatch.setattr(mcp_compat, "active_tool_calls", lambda: 0)
+    monkeypatch.setattr(browser_tools, "_pending_sessions", set())
+    monkeypatch.setattr(browser_tools, "_sessions", {"game": object()})
+    monkeypatch.setattr(macro_jobs, "_JOBS", {})
+    assert not auto_update._worker_idle()
+    browser_tools._sessions.clear()
+    macro_jobs._JOBS["demo"] = {"state": "waiting", "session": "game"}
+    assert not auto_update._worker_idle()
+    macro_jobs._JOBS.clear()
+    assert auto_update._worker_idle()
+
+
 def test_worker_tick_without_checkout_is_a_noop(monkeypatch):
     monkeypatch.setattr(auto_update, "checkout_root", lambda package_file=None: None)
     result = auto_update.worker_tick(known_head="x", runner=object())

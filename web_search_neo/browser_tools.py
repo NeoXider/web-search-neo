@@ -93,6 +93,7 @@ from web_search_neo.actions import lock_keys as _lock_keys
 from web_search_neo.cdp.tab_follow import find_successor as _find_successor_tab
 from web_search_neo.sessions import parking as _parking
 from web_search_neo.sessions import windows as _windows, owned_profiles as _owned_profiles
+from web_search_neo import idle_sessions as _idle
 from web_search_neo.actions.waits import (
     clamp_wait as _clamp_wait,
     poll_under_lock as _poll_under_lock,
@@ -686,25 +687,20 @@ def _format_idle(seconds: float) -> str:
     return f"{total // 3600}h{(total % 3600) // 60}m"
 
 
-def _drop_idle_sessions() -> list[str]:
-    """Forget sessions idle past the TTL, busiest-first never.
+def _drop_idle_sessions(*, periodic: bool = False) -> list[str]:
+    """Release inactive sessions at capacity and during quiet periods."""
+    from web_search_neo import macro_jobs
 
-    Runs at the session cap next to the closed-tab sweep: a slot held by a
-    session nobody touched for half an hour is not work in progress. Sessions
-    mid-action are skipped rather than waited for - a thread is on them, so
-    they are neither idle nor safe to pull the browser out from under. What is
-    forgotten is torn down like a close: the tab closes only if we opened it,
-    a borrowed tab goes back to the user detached.
-    """
     ttl = _idle_ttl_seconds()
     if ttl <= 0:
         return []
     cutoff = time.monotonic() - ttl
+    protected = macro_jobs.active_sessions()
     with _sessions_lock:
         candidates = [
             (session_id, session)
             for session_id, session in _sessions.items()
-            if session.last_used < cutoff
+            if session.last_used < cutoff and session_id not in protected
         ]
     dropped: list[str] = []
     for session_id, session in candidates:
@@ -712,33 +708,28 @@ def _drop_idle_sessions() -> list[str]:
             continue
         try:
             with _sessions_lock:
-                if _sessions.get(session_id) is not session:
+                if (_sessions.get(session_id) is not session or session.last_used >= cutoff
+                        or session.lock.waiting or session_id in _pending_sessions):
                     continue
                 del _sessions[session_id]
-                request_mocks.forget(session_id)
-            logger.info(
-                "Dropped idle session '%s' after %s without use",
-                session_id, _format_idle(time.monotonic() - session.last_used),
-            )
-            # A browser frozen by a script is stopped outright here too: quit() would wait 120 s.
-            forced = _script_guard.stop_hung_driver(session)
+                _pending_sessions.add(session_id)
             try:
-                if forced is None and session.owns_tab and hasattr(session.driver, "close_tab"):
-                    session.driver.close_tab()
-            except Exception:
-                pass
-            try:
-                if forced is None:
-                    session.driver.quit() if session.owns_browser else session.driver.service.stop()
-            except Exception:
-                pass
-            _release_claimed_tab(session.current_tab_id)
-            dropped.append(session_id)
+                if session.persist and session.profile_mode == "current":
+                    _forget_parked(session_id)
+                # The companion checks selection, pins, audio and the user's auto-close preference.
+                detach = periodic and session.profile_mode == "current"
+                _close_one(session, False if detach else None, session_id)
+                if session.owned_record_token:
+                    _owned_parking.retire_and_forget(session_id, force=True, expected_token=session.owned_record_token)
+                dropped.append(session_id)
+                logger.info("Released idle session '%s' after %s", session_id,
+                            _format_idle(time.monotonic() - session.last_used))
+            finally:
+                with _sessions_condition:
+                    _pending_sessions.discard(session_id)
+                    _sessions_condition.notify_all()
         finally:
-            try:
-                session.lock.release()
-            except Exception:
-                pass
+            session.lock.release()
     return dropped
 
 
@@ -802,6 +793,8 @@ def _create_session(
                 # about, and rewriting the owner would hide it.
                 if agent_label and not existing.agent_label:
                     existing.agent_label = agent_label
+                existing.last_used = time.monotonic()
+                existing.last_used_at = time.time()
                 return existing
             cap, cap_source = effective_max_sessions()
             at_cap = len(_sessions) + len(_pending_sessions) >= cap
@@ -969,6 +962,7 @@ def _create_session(
             _sessions_condition.notify_all()
     if session is None:
         raise RuntimeError("Browser session creation failed")
+    _idle.start(_idle_ttl_seconds())
     return session
 
 
@@ -1481,6 +1475,8 @@ def reattach_session(session_id: str) -> dict[str, Any]:
             return {"session_id": session_id, "success": False, "error": str(refused),
                     **({"left_open_tab": refused.left_open_tab} if refused.left_open_tab else {})}
     with live.lock:
+        live.last_used = time.monotonic()
+        live.last_used_at = time.time()
         return {**_page_summary(live.driver, session_id), "success": True, "reattached": True,
                 "persist": live.persist, "current_tab_id": live.current_tab_id}
 
@@ -1490,6 +1486,9 @@ def _get_session(session_id: str) -> BrowserSession:
     with _sessions_lock:
         session = _sessions.get(session_id)
         open_sessions = sorted(_sessions)
+        if session is not None:
+            session.last_used = time.monotonic()
+            session.last_used_at = time.time()
     if session is not None and _browser_run_changed(session) is not None:
         _discard_stale_session(session_id, session)
         raise ValueError(
@@ -1514,8 +1513,6 @@ def _get_session(session_id: str) -> BrowserSession:
         )
     _apply_reported_follow(session_id, session)
     _refresh_parked(session_id, session)
-    session.last_used = time.monotonic()
-    session.last_used_at = time.time()
     return session
 
 
@@ -8161,6 +8158,8 @@ def _shutdown_session(
             )
     else:  # a browser that is not ours keeps running: the windows its pages opened close now
         problems.extend(attempt("closing the windows its pages opened", lambda: _windows.close_opened(session)) or [])
+        if session_id and session.debugger_address and _idle.on_detach:
+            attempt("releasing the host browser", lambda: _idle.on_detach(session_id, session.debugger_address, session.driver))
         attempt("stopping the driver service", session.driver.service.stop)
     if session.profile_mode == "current":
         # Let another agent have the tab even if the teardown above went badly:
@@ -8380,3 +8379,4 @@ def _close_everything_at_exit() -> dict[str, Any]:
 
 
 atexit.register(_close_everything_at_exit)
+atexit.register(_idle.stop)

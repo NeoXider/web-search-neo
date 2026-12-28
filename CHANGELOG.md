@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.36.1
+
+- The CLI daemon supports `serve --in-process` in the WSN Python environment. One process runs the socket server and MCP tools on a persistent event loop. An authenticated ping reports readiness without extending the idle timeout.
+- Browser sessions expire periodically after 30 minutes of inactivity. Active and waiting macro jobs keep their sessions. Automatic worker restarts wait for all browser modes to finish.
+- The Chrome companion retries protected agent-created tabs after a later idle sweep. Opening the popup preserves pending cleanup.
+
 ## 1.36.0
 
 - **Automatic updates in an editable checkout** — the MCP worker and the bridge daemon check upstream every 5 minutes (first check after 15 s) and, when the checkout is clean and nothing is being driven, run the same detached `--update` as the popup Update button: fast-forward pull, reinstall when an install spec changed, fresh bridge daemon and companion reload. Installed wheels are untouched. Disable with `WEB_SEARCH_NEO_AUTO_UPDATE=0`; timings are documented in the env tables.

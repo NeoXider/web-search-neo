@@ -287,9 +287,11 @@ def daemon_tick(
 
 def _worker_idle() -> bool:
     try:
-        from web_search_neo import browser_tools, mcp_compat
+        from web_search_neo import browser_tools, macro_jobs, mcp_compat
 
-        return mcp_compat.active_tool_calls() == 0 and browser_tools._local_current_sessions() == 0
+        with browser_tools._sessions_lock:
+            return (not browser_tools._sessions and not browser_tools._pending_sessions
+                    and not macro_jobs.active_sessions() and not mcp_compat.active_tool_calls())
     except Exception:
         return False
 
@@ -311,8 +313,10 @@ def _worker_loop(root: Path) -> None:
     known_head = head_commit(root)
     while True:
         try:
-            idle = _worker_idle()
-            tick = worker_tick(known_head=known_head, root=root, idle=idle, sessions=0)
+            if not _worker_idle():
+                time.sleep(min(5.0, interval))
+                continue
+            tick = worker_tick(known_head=known_head, root=root)
             if not known_head and tick.get("head"):
                 known_head = str(tick["head"])
             if tick["action"] == "restart":
@@ -320,11 +324,8 @@ def _worker_loop(root: Path) -> None:
                     _exit_for_restart()
                 time.sleep(min(2.0, interval))
                 continue
-            if tick["action"] == "wait" or not idle:
-                time.sleep(min(5.0, interval))
-                continue
             holder: list[Any] = []
-            result = maybe_launch_update(package_file=__file__, spawn=_capturing_spawn(holder))
+            result = maybe_launch_update(spawn=_capturing_spawn(holder))
             if holder:
                 proc = holder[0]
                 wait_seconds = _env_seconds(WAIT_ENV, DEFAULT_UPDATE_WAIT_SECONDS, 1.0)
