@@ -9,7 +9,7 @@ this by gating the page's animation loop: the game advances only when the agent
 says so, and every released frame is the same length.
 
 This document is the long version of the [game section in the
-README](../README.md#canvas-and-webgl-games). Everything here is expressed as
+reference](reference.md#canvas-and-webgl-games). Everything here is expressed as
 `web_action` / `web_info` arguments, so it can be copied into any MCP client.
 
 - [Why frame gating exists](#why-frame-gating-exists)

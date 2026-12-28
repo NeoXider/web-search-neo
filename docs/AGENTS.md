@@ -37,7 +37,7 @@ web_info {"topic":"game_probe","params":{"session_id":"game-01","sample_seconds"
 
 `isolated` gives this session its own Chrome profile. Use `"headless":false` on a fresh isolated session only when the user requests a visible Chrome window.
 
-If the task explicitly calls for the user's existing Chrome, set up the companion and start a fresh session with this call. The companion opens a new background tab and routes input to it through CDP with renderer focus emulation. [Companion setup](../README.md#connect-your-already-open-chrome)
+If the task explicitly calls for the user's existing Chrome, set up the companion and start a fresh session with this call. The companion opens a new background tab and routes input to it through CDP with renderer focus emulation. [Companion setup](reference.md#connect-your-already-open-chrome)
 
 ```text
 web_action {"actions":[{"action":"open","session_id":"game-01","profile_mode":"current","url":"http://127.0.0.1:47812/platformer.html"}]}

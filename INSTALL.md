@@ -9,13 +9,13 @@ installed.
 
 ## 1. Requirements
 
-- Python 3.10, 3.11, 3.12, or 3.13 available as `python` on `PATH`.
+- Python 3.10, 3.11, 3.12, or 3.13 available as `python` or `python3`.
 - Git.
-- Google Chrome 116+ for rendered browser automation. Search and plain HTTP fetch tools do not require Chrome.
+- Google Chrome 116+ for browser automation and the built-in Google search provider. Plain HTTP fetches work without Chrome.
 - Windows, Linux, or macOS supported by Selenium Manager. The companion is installed by
   three clicks in your own Chrome, which works anywhere Chrome supports extensions.
 
-Check the commands before continuing:
+Check the commands before continuing. Use `python3` if that is your Python command.
 
 ```text
 python --version
@@ -29,27 +29,27 @@ Selenium Manager resolves the matching Chrome driver automatically on the first 
 ```text
 git clone https://github.com/NeoXider/web-search-neo.git
 cd web-search-neo
-python -m venv .venv
 ```
 
-Activate the environment on Windows PowerShell:
+Create the environment in the checkout and install dependencies with its interpreter.
+On Windows PowerShell, run
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Activate it on Linux or macOS:
+On Linux or macOS, run
 
 ```bash
-source .venv/bin/activate
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
 ```
 
-Install runtime dependencies:
-
-```text
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-```
+For LM Studio, continue to [section 4](#4-lm-studio-configuration).
+For later shell commands that use `python`, activate the environment first
+(`.\.venv\Scripts\Activate.ps1` on PowerShell or `. .venv/bin/activate` on Linux/macOS)
+or substitute the interpreter path from the install command above.
 
 `python -m pip install .` also works and adds a `wsn` command equivalent to
 `python main.py`. An installed wheel carries the companion as
@@ -84,39 +84,34 @@ directory. Passing an existing absolute project directory to any macro operation
 set without modifying the MCP repository. Guard checkpoints and the one-time ledger use the
 same selected project store. The resolved macro directory must remain beneath the project
 root; traversal and symlink/junction escape are refused. See `ARCHITECTURE.md` and the
-project-local macro example in `README.md`. Each store writes a `README.md` beside its macro
+project-local macro example in the [reference](docs/reference.md#reviewable-macros). Each store writes a `README.md` beside its macro
 files stating the file format. There is no operation that writes a macro: the files are
 written and moved with ordinary file tools, and `macro op=validate` checks one before it runs.
 
 ## 4. LM Studio configuration
 
-Open LM Studio, go to the MCP integrations/configuration screen, and merge this entry into its MCP JSON:
-
-```json
-{
-  "mcpServers": {
-    "web-search-neo": {
-      "command": "python",
-      "args": ["main.py"],
-      "cwd": "C:/path/to/web-search-neo"
-    }
-  }
-}
-```
-
-The repository ships this file in a portable form (`"cwd": "."`) so no machine's path ever gets committed. Pin it to *this* clone before importing — the generator rewrites `mcp_servers.json` with the absolute paths of wherever you cloned, keeps any other MCP servers already listed there, and uses forward slashes so the JSON stays valid on Windows:
+From the checkout, generate the entry for this machine. On Windows PowerShell, run
 
 ```powershell
-python scripts/make_mcp_config.py
+.\.venv\Scripts\python.exe scripts/make_mcp_config.py --print
 ```
 
-Use `--print` to preview without writing. The generated entry is what your client should end up with, for example `"cwd": "C:/path/to/web-search-neo"`.
+On Linux or macOS, run
 
-On Windows the generator points `"command"` at the checkout's `pythonw.exe` instead
-of `python.exe`: a console interpreter under a windowed MCP client owns a visible
-console for the whole session, while `pythonw` runs the same stdio pipes with no
-console at all. If LM Studio cannot find the virtual environment, either launch
-LM Studio with that environment on `PATH` or use the system Python where you installed `requirements.txt`.
+```bash
+.venv/bin/python scripts/make_mcp_config.py --print
+```
+
+`--print` leaves the repository's portable `mcp_servers.json` unchanged.
+In LM Studio's MCP configuration, merge only the generated `web-search-neo`
+entry into `mcpServers`. Preserve the other servers and any custom environment
+settings. If the configuration is empty, paste the complete JSON object.
+
+Keep the absolute paths in `command` and `cwd`, along with `args` and any `env` fields.
+On Windows the generator prefers a windowless `pythonw.exe` and may select
+the base interpreter with `env.__PYVENV_LAUNCHER__` pointing into `.venv`.
+If the command is just `python` or `pythonw`, check that the environment was
+created in the checkout and rerun the generator. Regenerate after moving the clone.
 
 Toggle the MCP integration off and on, or restart LM Studio. The server should expose exactly two tools under `web-search-neo`: `web_info` and `web_action`.
 
@@ -140,22 +135,10 @@ The skill can then be invoked as `$web-search-neo`. It keeps agent context small
 
 ## 5. Other MCP clients
 
-Use the same stdio command and working directory:
-
-```text
-command: python
-args: main.py
-working directory: /absolute/path/to/web-search-neo
-```
-
-Some clients do not support a separate working-directory field. In that case keep `python` as the command and pass the absolute path to `main.py` as the argument:
-
-```json
-{
-  "command": "python",
-  "args": ["C:/path/to/web-search-neo/main.py"]
-}
-```
+Use the [generated entry](#4-lm-studio-configuration) with stdio transport.
+If your client lacks a working-directory field, replace `main.py` in `args`
+with its absolute path under the generated `cwd`, then omit `cwd`.
+Keep the generated interpreter path and environment variables.
 
 ## 6. Connect the current signed-in Chrome (`profile_mode="current"`)
 
@@ -279,8 +262,9 @@ an extension at all, use the Selenium modes in section 7 — `profile_mode="temp
 `profile_mode="persistent"` drive their own browser and need no companion.
 
 Verify it with `web_info(topic="browser_status")`; `current_chrome.connected`
-should be `true`. List tabs with `web_info(topic="browser_tabs")`, then claim an
-existing returned ID with an `attach_tab` action. A normal `open` creates a new
+should be `true`. List tabs with `web_info(topic="browser_tabs")`. This call
+can automatically reload an outdated companion. Check `companion_refresh`
+for the outcome. Use an ID from the returned list with `attach_tab`. A normal `open` creates a new
 tab in group `🟢 AI` unless another `tab_group` is supplied — including an `open`
 on a session that claimed one of your tabs, which takes a tab of its own rather
 than navigating yours away, and hands the claimed one back untouched.
@@ -719,12 +703,14 @@ local services such as ComfyUI or a dev server need no configuration change.
 
 ### `python` is not found
 
-Install a supported Python version and enable the installer's “Add Python to PATH” option, then reopen the terminal and MCP client.
+If `python3 --version` works, use `python3` to create the virtual environment.
+Otherwise install a supported Python version and reopen the terminal.
+For later commands, use the [virtual environment's interpreter](#2-clone-and-install).
 
 ### MCP starts and immediately disconnects
 
-Run `python main.py` from the clone directory and inspect `msp_server.log` (its location is
-under [Start the MCP server directly](#3-start-the-mcp-server-directly)). Confirm all packages were installed into the same Python environment that the MCP client resolves through `PATH`.
+Run `python main.py` with the checkout's `.venv` active and inspect `msp_server.log` (its location is
+under [Start the MCP server directly](#3-start-the-mcp-server-directly)). Confirm that dependencies are installed in the checkout's `.venv` and compare the client's settings with the [generated entry](#4-lm-studio-configuration).
 
 ### Chrome does not start
 
@@ -922,7 +908,7 @@ attachment those sessions stood on. Open the page again under the same `session_
 
 ### Search provider is challenged
 
-Keep `challenge_mode="fallback"` for fast automatic routing. Use `challenge_mode="manual"` only when you want a visible three-minute opportunity to complete the challenge yourself.
+The only built-in search provider uses Google in Chrome. The default `challenge_mode="fallback"` cannot switch to another built-in search engine. Use `challenge_mode="manual"` only when you want a visible three-minute opportunity to complete the challenge yourself.
 
 ### PowerShell blocks virtual-environment activation
 
@@ -933,4 +919,4 @@ You can install and run without activation:
 .\.venv\Scripts\python.exe main.py
 ```
 
-For MCP configuration, keep `command` as `python` when the environment is already available on the client's `PATH`; otherwise see the LM Studio environment note above.
+The [configuration generator](#4-lm-studio-configuration) also works without activation.
