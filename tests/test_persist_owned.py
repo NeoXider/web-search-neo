@@ -133,7 +133,11 @@ def _backdate(session_id: str, seconds: float) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _no_parked_browser_survives_a_test():
+def _no_parked_browser_survives_a_test(tmp_path, monkeypatch):
+    # Each test expects the watcher to exit with its last browser. A registry
+    # shared with another test can legitimately have more sessions to watch.
+    monkeypatch.setenv("WEB_SEARCH_NEO_PARKED_SESSIONS_FILE", str(tmp_path / "parked.json"))
+    monkeypatch.setenv("WEB_SEARCH_NEO_PROFILE_ROOT", str(tmp_path / "profiles"))
     yield
     for record in owned_parking.records():
         owned_parking.retire_and_forget(str(record["session_id"]), force=True)

@@ -33,6 +33,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 from typing import Any, Callable
 from urllib import request as _http
@@ -463,6 +464,10 @@ def _spawn_watchdog() -> dict[str, Any]:
     except OSError as exc:
         logger.warning("Could not start the shared browser watchdog: %s", exc)
         return {}
+    if os.name == "posix":
+        # A detached child still needs waitpid while its parent lives. Otherwise
+        # the next session can elect a zombie as its supposedly running watcher.
+        threading.Thread(target=child.wait, name="wsn-watchdog-wait", daemon=True).start()
     return {"watchdog_pid": child.pid, "watchdog_started": process_probe.started_at(child.pid),
             "watchdog_group": group}
 
