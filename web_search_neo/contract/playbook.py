@@ -390,7 +390,7 @@ _SKILL_SECTIONS: dict[str, dict[str, Any]] = {
             "Tapping a held key, pressing a touch id already down, or a point outside the window are refused before anything reaches the page: fix them, do not retry.",
             "After a failed input batch held_keys over-reports on purpose. Call release_inputs rather than reading it.",
             "Text into a canvas (Unity WebGL): type_text mode='keys' presses one key per character, any script; insertText never reaches a canvas engine.",
-            "Throttling: game_probe.frame_health reports stalled frames. Try unthrottle; if raf_fps stays low, use step mode or a headless isolated session.",
+            "Throttling: game_probe.frame_health reports stalled frames. For a claimed current Chrome background tab, unthrottle operation='start' requests a 120s lease and measures real RAF; check rendering_verified, then stop explicitly. If raf_fps stays low, use step mode or a headless isolated session.",
             "Focus lands on the next frames: after the click that focuses a canvas, wait_frames {frames: 2-3} before keys, or the first keys are lost.",
             "Fresh frames: screenshot wait_frames=N renders N frames first; frame_id and changed_since_last tell a new image from a repeat.",
             "Aiming from an image: every screenshot reports image size, css_box, device_pixel_ratio and scale; pointer coordinate_space='image' takes the image's pixels directly.",

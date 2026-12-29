@@ -160,12 +160,18 @@ async def browser_wait_frames(session_id: str = "default", frames: int = 2) -> d
     return await asyncio.to_thread(run)
 
 
-async def browser_unthrottle(session_id: str = "default") -> dict[str, Any]:
-    """Ask Chrome to treat the tab as focused and active; measure raf_fps before and after."""
+async def browser_unthrottle(
+    session_id: str = "default",
+    operation: Literal["legacy", "start", "stop", "status"] = "legacy",
+) -> dict[str, Any]:
+    """Measure Chrome RAF. For current Chrome, start/stop/status manage an opt-in 120s background render lease."""
     def run() -> dict[str, Any]:
         session = _owned_session(session_id)
         with session.lock:
-            return {"session_id": session_id, **frame_health.unthrottle(session.driver, session.render_mode)}
+            if operation == "legacy":
+                return {"session_id": session_id, **frame_health.unthrottle(session.driver, session.render_mode)}
+            return {"session_id": session_id,
+                    **frame_health.render_lease(session.driver, operation, session.render_mode)}
     return await asyncio.to_thread(run)
 
 
@@ -229,7 +235,7 @@ ACTION_SPECS = (
     ("dialogs", browser_dialogs, "page", "Read alert/confirm/prompt texts; accept or dismiss the next ones."),
     ("downloads", browser_downloads, "page", "List files the session downloaded into its own folder."),
     ("wait_frames", browser_wait_frames, "game", "Let N animation frames render, e.g. between a click and keys."),
-    ("unthrottle", browser_unthrottle, "game", "Un-throttle a background tab; reports raf_fps before/after."),
+    ("unthrottle", browser_unthrottle, "game", "Measure RAF; operation start/stop/status controls a 120s background render lease for current Chrome."),
     ("look", browser_look, "game", "Turn a pointer-locked camera smoothly by dx/dy in steps."),
     # 1.27.0: one entry, two readings - the challenge's own kind, or the id the site publishes.
     # `verify` stays off the contract: spending an answer needs a sure measurement first, so

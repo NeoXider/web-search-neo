@@ -24,6 +24,7 @@ const PAUSED_BADGE = {
 const ALLOWED_WHILE_PAUSED = new Set([
   "tabs.get", "tabs.list", "tabs.resolve", "frames.resolve", "console.get", "events.get",
   "network.body", "mock.list", "debugger.detach", "companion.pairRequest", "runtime.health",
+  "renderLease.stop", "renderLease.status",
 ]);
 const storage = () => chrome.storage?.session || chrome.storage?.local;
 
@@ -111,9 +112,13 @@ export async function refuseWhilePaused(method) {
   );
 }
 
+const pauseListeners = new Set();
+export function onPause(listener) { pauseListeners.add(listener); }
+
 export async function setPaused(value) {
   await loadPause();
   pausedSince = value ? pausedSince || Date.now() : 0;
+  if (pausedSince) for (const listener of pauseListeners) listener();
   await storage()?.set({[PAUSE_KEY]: pausedSince});
   showPause();
   return pauseState();

@@ -12,6 +12,7 @@ again and says honestly whether that helped.
 from __future__ import annotations
 
 import time
+import uuid
 from typing import Any
 
 # Below this a page that asked for frames is being held back by the browser:
@@ -85,16 +86,16 @@ def assess(fps: float | None, state: dict[str, Any], render_mode: str = "normal"
     if render_mode != "normal":
         return {**health, "throttled": None,
                 "throttle_reason": f"render mode '{render_mode}' holds the frames itself"}
-    if state.get("visibility") == "hidden":
-        reason = "hidden"  # a background tab or a minimised window: no frames at all
+    if state.get("visibility") == "hidden" and (fps is None or fps < THROTTLED_BELOW_FPS):
+        reason = "hidden"  # a background tab or a minimised window can suspend frames
     elif fps is not None and fps < THROTTLED_BELOW_FPS:
         reason = "occluded_or_background_window"
     else:
         return {**health, "throttled": False if fps is not None else None, "throttle_reason": None}
     return {**health, "throttled": True, "throttle_reason": reason, "hint": (
         "Chrome is holding this page's frames back, so a game drops input and screenshots "
-        "lag. Try the unthrottle action; if raf_fps stays low the window is covered or "
-        "minimised - only bringing it up helps (the show action, when the user agrees).")}
+        "lag. Try unthrottle operation=start on an owned current Chrome background tab. "
+        "Check the measured RAF rate. The user can also choose to show the tab.")}
 
 
 def health(driver: Any, fps: float | None, render_mode: str) -> dict[str, Any]:
@@ -119,7 +120,87 @@ def unthrottle(driver: Any, render_mode: str = "normal") -> dict[str, Any]:
     if refused:
         answer["refused"] = refused
     if after.get("throttled"):
-        answer["note"] = ("Focus and lifecycle emulation did not bring the frames back: the "
-                          "window itself is covered or minimised, which only the user (or the "
-                          "show action, with their consent) can change.")
+        answer["note"] = ("Focus and lifecycle emulation did not bring the frames back. "
+                          "Try unthrottle operation=start on an owned current Chrome background tab.")
     return answer
+
+
+# Count genuine callbacks over a wall-clock observation window. Background tabs
+# can stall JavaScript timers too, so the observer lives in the MCP process.
+LEASE_SAMPLE_START = r"""
+const key = arguments[0], duration = arguments[1];
+const sample = {started: performance.now(), frames: 0, id: null};
+globalThis[key] = sample;
+function tick() {
+  if (globalThis[key] !== sample) return;
+  if (performance.now() - sample.started >= duration) {
+    delete globalThis[key];
+    return;
+  }
+  sample.frames++;
+  sample.id = requestAnimationFrame(tick);
+}
+sample.id = requestAnimationFrame(tick);
+return true;
+"""
+
+LEASE_SAMPLE_READ = r"""
+const key = arguments[0], sample = globalThis[key];
+if (!sample) return null;
+cancelAnimationFrame(sample.id);
+delete globalThis[key];
+const elapsed = Math.max(1, performance.now() - sample.started);
+return {frames: sample.frames, elapsed_ms: Math.round(elapsed),
+        fps: Math.round(sample.frames * 10000 / elapsed) / 10};
+"""
+
+
+def observe_rendering(driver: Any, seconds: float = 0.6) -> dict[str, Any]:
+    """Measure callbacks even when document timers are throttled or suspended."""
+    key = f"__wsn_raf_observation_{uuid.uuid4().hex}"
+    sample = None
+    try:
+        driver.execute_script(LEASE_SAMPLE_START, key, int(seconds * 1000) + 5000)
+        time.sleep(seconds)
+        sample = driver.execute_script(LEASE_SAMPLE_READ, key)
+    except Exception:
+        pass
+    result = sample if isinstance(sample, dict) else {}
+    fps = result.get("fps")
+    state = page_state(driver)
+    return {"raf_fps": fps, "frames": result.get("frames"),
+            "elapsed_ms": result.get("elapsed_ms"),
+            "visibility": state.get("visibility"), "focused": state.get("focused"),
+            "throttled": fps < THROTTLED_BELOW_FPS if fps is not None else None}
+
+
+def render_lease(driver: Any, operation: str, render_mode: str = "normal") -> dict[str, Any]:
+    """Request a companion-owned bounded lease; never activate or show a tab."""
+    if operation not in {"start", "stop", "status"}:
+        raise ValueError(f"Unknown background rendering operation: {operation}")
+    if not getattr(driver, "is_extension_bridge", False):
+        return {"success": False, "operation": operation,
+                "error": "Background rendering needs a current Chrome companion session."}
+    if operation == "start" and render_mode != "normal":
+        return {"success": False, "operation": operation,
+                "error": "Background rendering needs normal render mode."}
+    before = observe_rendering(driver) if operation == "start" else None
+    result: dict[str, Any] = {"operation": operation, "tab_id": driver.tab_id}
+    if before is not None:
+        result["before"] = before
+    try:
+        lease = driver.bridge.request(f"renderLease.{operation}", {"tabId": driver.tab_id}, timeout=10.0)
+        if not isinstance(lease, dict) or type(lease.get("active")) is not bool:
+            raise RuntimeError("The companion returned no valid render lease state.")
+    except Exception as exc:
+        return {**result, "success": False, "error": str(exc),
+                "hint": "Check the tab claim and companion support for background rendering."}
+    result["lease"] = lease
+    result["success"] = (operation == "status" or lease["active"] == (operation == "start"))
+    if not result["success"]:
+        result["error"] = f"The companion did not complete render lease {operation}."
+    if operation == "start":
+        after = observe_rendering(driver)
+        result.update(after=after, still_throttled=after["throttled"],
+                      rendering_verified=(not after["throttled"] if after["throttled"] is not None else None))
+    return result

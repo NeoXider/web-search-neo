@@ -28,7 +28,7 @@ def require_foreground_permission() -> None:
 
 
 _TAB_COMMAND_PREFIXES = ("tabs.", "capture.", "cdp.", "console.", "debugger.", "events.",
-                         "frames.", "mock.", "network.")
+                         "frames.", "mock.", "network.", "renderLease.")
 
 
 def js_number_tab_id(raw: Any) -> tuple[int | None, str | None]:

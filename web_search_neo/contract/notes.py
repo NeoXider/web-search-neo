@@ -45,6 +45,14 @@ _FRAME_CSS = "Frame to work inside: plain CSS only - a ref or a '>>>' path is re
 
 # Keyed by action name or info topic name; both are described from here.
 _ACTION_NOTES = {
+    "unthrottle": {
+        "operation": (
+            "legacy applies focus/lifecycle emulation and samples RAF; start/stop/status manage "
+            "a 120s lease on the claimed current Chrome background tab without showing it. "
+            "start returns before/after real RAF samples; rendering_verified reports if the "
+            "measured rate recovered. Renew only with an explicit start, and stop when finished."
+        ),
+    },
     "macro": {
         "ops": (
             "list/show read the store; validate checks a file (or inline steps) without running it; "

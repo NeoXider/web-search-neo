@@ -2,7 +2,7 @@
 
 This guide installs the MCP server from source and connects it to LM Studio or another stdio-compatible MCP client.
 
-It describes version 1.36.2. The Python package, the server, and the bundled Chrome
+It describes version 1.37.0. The Python package, the server, and the bundled Chrome
 companion carry that same version, and the bridge only accepts a companion that speaks the
 current handshake (bridge protocol 2, since 1.15.0) — see [Updating](#updating) if an older one is already
 installed.
@@ -240,7 +240,7 @@ Earlier revisions tried to perform those clicks for you through Windows UI Autom
 code is gone. It depended on the interface language, on which window happened to have focus,
 and on a folder picker that the automation backend does not even enumerate.
 
-The bundled companion is version 1.36.2 and declares six permissions: `alarms`, `debugger`,
+The bundled companion is version 1.37.0 and declares six permissions: `alarms`, `debugger`,
 `notifications`, `storage`, `tabs`, and `tabGroups`. There are no content scripts and no `host_permissions`;
 page access comes from `debugger`, which attaches the Chrome DevTools Protocol to the tabs
 the agent drives. `alarms` exists because Chrome suspends an idle MV3 service worker after
@@ -797,7 +797,7 @@ or when `setup_current_chrome` answered `self_update: "unsupported"` or `"timeou
    very directory **Load unpacked** points at, then reload the extension. Restarting the
    daemon does not help and never did after the daemon learned to re-read the token file:
    it already fetches the current secret from disk before calling anything a mismatch.
-3. Check the card's version. It must read 1.36.2 once the reload has taken. A build older
+3. Check the card's version. It must read 1.37.0 once the reload has taken. A build older
    than 1.15.0 speaks bridge protocol 1 and is refused with `Expected Web Search Neo bridge
    protocol 2; update and reload the companion`; a newer one that is merely behind still
    connects, but Chrome only picks up the new manifest on reload.
@@ -883,6 +883,8 @@ and **Reload** the card first when the folder Chrome loads is not the one
 ### A canvas/WebGL game loads but cannot be controlled
 
 Call `web_info(topic="game_probe")` first. If it reports a game iframe, reuse its selector as `frame_selector` in the `input` and `render` actions. Call `web_info(topic="screenshot")` after input to verify the visible state change.
+
+If `game_probe.frame_health.throttled` is true in current Chrome, call `web_action` with `{"action":"unthrottle","operation":"start","session_id":"game"}`. The bounded background compositor activation lasts at most 120 seconds. Use `operation="status"` to inspect the lease, `operation="stop"` to release it early, and `game_probe` to measure the actual animation rate.
 
 To slow a typical canvas/WebGL loop continuously, send `{"action":"render","mode":"throttled","target_fps":10}` through `web_action`. For exact input states use `mode="step"`; each `input` action advances one frame, while the `step` action advances explicitly. Always restore `mode="normal"` when finished. Closing the MCP session also releases held input and restores normal rendering.
 

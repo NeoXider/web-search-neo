@@ -279,7 +279,7 @@ fallback.
 
 **Automatic updates.** In an editable git checkout the MCP worker and the bridge daemon check upstream in the background (every 5 minutes by default, first check 15 seconds after start) and run the same detached `--update` as the Update button, only while nothing is being driven: no active tool call, no held tabs, no open current-Chrome sessions and no bridge claims. The update pulls fast-forward-only, reinstalls when an install spec changed, starts a fresh bridge daemon and reloads the companion. The MCP stdio server also runs a supervisor around its Python worker: after an update that changed Python files the worker is replaced in place, the MCP handshake is replayed and clients get `notifications/tools/list_changed`, so the session survives without restarting Claude Code or the harness. Installed wheels are left alone. Set `WEB_SEARCH_NEO_AUTO_UPDATE=0` (or `false`/`off`/`no`) to disable periodic updates, the daemon watcher and the supervisor; `WEB_SEARCH_NEO_AUTO_UPDATE_INTERVAL`, `WEB_SEARCH_NEO_AUTO_UPDATE_INITIAL` and `WEB_SEARCH_NEO_AUTO_UPDATE_WAIT` tune the timing in seconds, and watcher actions are recorded in `~/.web-search-neo/auto-update.log` (applied updates still land in `~/.web-search-neo/update.log`).
 
-The bundled companion is version 1.36.2 (`tabs.quietUnload` is described in
+The bundled companion is version 1.37.0 (`tabs.quietUnload` is described in
 "Dialogs, downloads, navigation"): reload it once for that to be live, with Reload
 on its card at `chrome://extensions` or by restarting Chrome. Chrome does not refresh an unpacked
 extension by itself, but from 1.3.1 the server does it instead: the worker
@@ -1776,7 +1776,7 @@ Browser automation is not limited to DOM forms. The compact contract covers comm
 | `render`, `step`, `release_inputs` | Control the animation gate and safely reset held input. |
 | `look` | Turns a pointer-locked camera by exactly `dx`/`dy`, split into `steps` relative moves over `duration_ms` (engines that clamp one big jump per frame still turn fully). |
 | `wait_frames` | Lets N animation frames render - between the click that focuses a canvas and the first keys, which would otherwise be lost. |
-| `unthrottle` | When `game_probe.frame_health.throttled` is true, applies renderer emulation and measures `raf_fps` again. |
+| `unthrottle` | When `game_probe.frame_health.throttled` is true, use `operation="start"` for bounded background compositor activation in current Chrome, `operation="status"` to inspect the lease and `operation="stop"` to release it early. The lease lasts at most 120 seconds; use `game_probe` to measure the actual `raf_fps`. |
 | `screenshot` `wait_frames`, `pointer` `coordinate_space="image"` | Every capture reports image size, CSS box, `device_pixel_ratio`, `scale`, `frame_id` and `changed_since_last`; `pointer` can aim directly in the last capture's pixels. |
 | `frame_selector` | Targets a cross-origin game iframe such as the one used by Yandex Games. |
 | `env` | The page as an RL environment for a model that outputs action probabilities: `define` named actions (keys to hold or tap, a click) or just `keys`, the observation (a small pixel grid, a state script), `reward` and `done`; `reset`; `step` with an action name, an index or `probs` (sampled or argmax), or in per-key mode `key_probs` / `pressed` plus `frames` (how long); [`scripts/wsn_env.py`](../scripts/wsn_env.py) is a Gymnasium-style client. See [docs/playing-games.md](playing-games.md#a-model-that-outputs-probabilities-env). |

@@ -82,6 +82,32 @@ the text “arrived”. The result includes `passed`, `failed` and
 }
 ```
 
+## Background rendering in current Chrome
+
+On an already open, claimed `profile_mode: "current"` session, request an
+opt-in 120-second background rendering lease. The companion requests ongoing
+compositor frames without bringing the target window or tab forward.
+
+```json
+{"actions":[{"action":"unthrottle","session_id":"game","operation":"start"}]}
+```
+
+The result includes the lease state, expiry (epoch milliseconds), and genuine RAF measurements before
+and after. Check `rendering_verified` and `still_throttled`: a granted lease does
+not guarantee a particular frame rate. Older companions may return an error.
+Use `operation: "status"` to check the lease, or `operation: "stop"` to release it
+early. To renew it for another 120 seconds, explicitly request `start` again.
+Closing the session detaches the debugger and releases the lease. Expiry also
+limits a lease after an unexpected disconnect. Calling `unthrottle` without an
+operation retains its original focus/lifecycle measurement behavior.
+
+The same request can be sent with `scripts/mcp_cli.py repl`, or from another
+terminal to a running `scripts/mcp_cli.py serve` that owns the session:
+
+```sh
+python scripts/mcp_cli.py send web_action '{"actions":[{"action":"unthrottle","session_id":"game","operation":"status"}]}'
+```
+
 ## Safety notes
 
 - Use an isolated profile for untrusted pages. Connecting the optional Chrome

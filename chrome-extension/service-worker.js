@@ -18,12 +18,12 @@ import {
   trackPending,
 } from "./events.js";
 import {agentMessage, applyGlobalBadge, jobCommands, noteAgentCommand} from "./agent-badges.js";
-import {createBackgroundCapture} from "./background-capture.js";
+import {createBackgroundCapture, createBackgroundRenderLease} from "./background-capture.js";
 import {createTabFollower} from "./tab-follow.js";
 import {selfCodeHash} from "./code-hash.js";
 import {PROTOCOL_VERSION, advanceHandshake, bytesToHex, loadBridgeToken, newNonce} from "./bridge-auth.js";
 import {
-  activeTabControlState, controlMessage, loadActiveTabControl, pauseState, presenceStandIn,
+  activeTabControlState, controlMessage, loadActiveTabControl, onPause, pauseState, presenceStandIn,
   refuseWhilePaused, requireBackgroundTab,
 } from "./control.js";
 import {createNodeRelay} from "./nodes.js";
@@ -494,6 +494,9 @@ async function resolveFrame(tabId, selector) {
 }
 
 const captureBackground = createBackgroundCapture(chrome.debugger);
+const renderLease = createBackgroundRenderLease(chrome.debugger, captureBackground);
+onPause(() => { void renderLease.stopAll(); });
+chrome.tabs.onActivated?.addListener(({tabId}) => { void renderLease.stop(tabId).catch(() => {}); });
 const tabFollower = createTabFollower(chrome.tabs, chrome.storage?.session);
 const nodeRelay = createNodeRelay(() => (isLiveConnection(socket) ? socket : null));
 const commands = {
@@ -506,8 +509,18 @@ const commands = {
 
   async "capture.viewport"({tabId}) {
     await ensureDebugger(Number(tabId));
-    return captureBackground(Number(tabId));
+    return renderLease.takeScreenshot(Number(tabId));
   },
+  async "renderLease.start"({tabId}, connection) {
+    const numericId = Number(tabId);
+    await requireBackgroundTab(numericId);
+    await refuseWhilePaused("renderLease.start");
+    if (!enabled || !isLiveConnection(connection)) throw new Error("The bridge connection closed before render lease start.");
+    if (!attachedTabs.has(numericId)) throw new Error("Attach the tab debugger before starting a background render lease.");
+    return renderLease.start(numericId);
+  },
+  async "renderLease.stop"({tabId}) { return renderLease.stop(Number(tabId)); },
+  async "renderLease.status"({tabId}) { return renderLease.status(Number(tabId)); },
   async "tabs.list"() {
     const [tabs, groups] = await Promise.all([chrome.tabs.query({}), groupMap()]);
     return tabs
@@ -723,6 +736,7 @@ const commands = {
   async "debugger.detach"({tabId}) {
     const numericId = Number(tabId);
     await restoreState();
+    void renderLease.stop(numericId).catch(() => {});
     if (!attachedTabs.has(numericId)) return {detached: false};
     await chrome.debugger.detach({tabId: numericId}).catch(() => {});
     forgetTab(numericId);
@@ -800,6 +814,7 @@ const commands = {
     // pending wait left behind would make new code sit out a backoff it never
     // earned.
     clearReconnect();
+    void renderLease.stopAll();
     await resetBackoff();
     setTimeout(() => chrome.runtime.reload(), RELOAD_GRACE_MS);
     return {
@@ -932,10 +947,16 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 
 chrome.debugger.onDetach.addListener(source => {
   // Keep the buffer: whatever the page logged before the detach is still useful.
-  if (source.tabId) forgetTab(source.tabId, false);
+  if (source.tabId) {
+    renderLease.detached(source.tabId);
+    forgetTab(source.tabId, false);
+  }
 });
 
-chrome.tabs.onRemoved.addListener(tabId => forgetTab(tabId));
+chrome.tabs.onRemoved.addListener(tabId => {
+  renderLease.detached(tabId);
+  forgetTab(tabId);
+});
 
 // A command runs for as long as attaching a debugger or loading a page takes,
 // and the socket can be replaced meanwhile. Answering into whatever socket is
@@ -970,6 +991,12 @@ export async function handleCommand(connection, message) {
   try {
     await restoreState();
     await refuseWhilePaused(method); // the popup's Take over: the person drives, agents wait
+    if (method.startsWith("renderLease.")) {
+      const agent = message.agent;
+      if (typeof agent?.label !== "string" || !agent.label.trim() || agent.claim_holder !== agent.label) {
+        throw new Error("A background render lease requires the requesting agent to own the tab claim.");
+      }
+    }
     params = method === "tabs.resolve" ? raw : await tabFollower.redirect(raw);
     if (params !== raw) {
       // The daemon authorized the original ID. The server must claim the
@@ -981,7 +1008,7 @@ export async function handleCommand(connection, message) {
     if (method === "tabs.discard") {
       await requireBackgroundTab(params.tabId);
     }
-    payload = {result: await handler(params)};
+    payload = {result: await handler(params, connection)};
   } catch (error) {
     payload = {error: `${error?.name || "Error"}: ${error?.message || error}`};
   }
@@ -1132,6 +1159,7 @@ function deriveState(connected) {
 
 async function detachAllTabs() {
   await restoreState();
+  void renderLease.stopAll();
   const tabIds = [...attachedTabs];
   for (const tabId of tabIds) {
     await chrome.debugger.detach({tabId}).catch(() => {});
@@ -1172,6 +1200,7 @@ function reconnectNow() {
   clearInterval(keepaliveTimer);
   keepaliveTimer = null;
   const active = socket;
+  void renderLease.stopAll();
   socket = null;
   verified = false;
   connecting = false;
@@ -1488,6 +1517,7 @@ export async function connect() {
     if (rejected) console.warn(`bridge: handshake refused (${event.code}) ${event.reason || ""}`);
     // A socket the module already replaced must not clear the live one's state.
     if (socket !== active) return;
+    void renderLease.stopAll();
     setBadge(false);
     clearInterval(keepaliveTimer);
     verified = false;

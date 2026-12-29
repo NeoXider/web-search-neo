@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.37.0
+
+- `unthrottle` gains `operation=start|stop|status` for bounded background compositor activation in the current Chrome companion. The capture lease expires after at most 120 seconds. Check `game_probe.frame_health` for the actual animation rate and use `stop` to release the lease early.
+
 ## 1.36.2
 
 - On Windows, starting the user's usual Chrome profile now requires a launcher outside all Windows jobs. If the host prevents isolation, open Chrome manually and run `setup_current_chrome`.

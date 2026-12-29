@@ -2,7 +2,7 @@
 // Unlike surface snapshots this path does not wait for an on-screen presentation.
 export function createBackgroundCapture(debuggerApi, timeoutMs = 8000, cleanupTimeoutMs = 1000) {
   const pending = new Map();
-  return async function capture(tabId) {
+  async function capture(tabId) {
     if (pending.has(tabId)) throw new Error('A background capture is already pending for this tab');
     const target = {tabId};
     let timer, resolveFrame, rejectFrame, earlyFrame;
@@ -43,5 +43,151 @@ export function createBackgroundCapture(debuggerApi, timeoutMs = 8000, cleanupTi
         finally { clearTimeout(cleanupTimer); }
       }
     }
-  };
+  }
+  capture.pending = tabId => pending.has(tabId);
+  return capture;
+}
+
+// A rendering lease owns a tiny compositor stream. No frame leaves the worker.
+// A normal full-size screenshot borrows the stream and then restores the lease's
+// original deadline. A failed start must never ack or stop somebody else's cast.
+export function createBackgroundRenderLease(debuggerApi, capture, ttlMs = 120000, commandTimeoutMs = 8000) {
+  const leases = new Map();
+  const capturing = new Set();
+  const inactive = () => ({active: false});
+  function status(tabId) {
+    const entry = leases.get(tabId);
+    return entry?.wanted && entry.ready && entry.expiresAt > Date.now()
+      ? {active: true, expires_at: entry.expiresAt} : inactive();
+  }
+  async function bounded(promise) {
+    let timer;
+    try {
+      return await Promise.race([promise, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Background render lease command timed out')), commandTimeoutMs);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+  function dispose(entry) {
+    clearTimeout(entry.timer);
+    if (leases.get(entry.tabId) === entry) leases.delete(entry.tabId);
+  }
+  function arm(entry) {
+    clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => { void stopEntry(entry).catch(() => {}); }, Math.max(0, entry.expiresAt - Date.now()));
+  }
+  function startCast(entry) {
+    const target = {tabId: entry.tabId};
+    const cast = {started: false, stopping: false, detached: false, early: new Set()};
+    entry.cast = cast;
+    const ack = sessionId => {
+      if (cast.stopping || cast.detached || !entry.wanted) return;
+      Promise.resolve().then(() => {
+        if (!cast.stopping && !cast.detached && entry.wanted) return debuggerApi.sendCommand(target, 'Page.screencastFrameAck', {sessionId});
+      })
+        .catch(() => { if (entry.cast === cast && !cast.stopping) void stopEntry(entry).catch(() => {}); });
+    };
+    cast.onEvent = (source, method, params) => {
+      if (source.tabId !== entry.tabId || source.sessionId || method !== 'Page.screencastFrame') return;
+      if (!Number.isInteger(params?.sessionId) || cast.stopping || cast.detached) return;
+      if (cast.started) ack(params.sessionId);
+      else cast.early.add(params.sessionId);
+    };
+    debuggerApi.onEvent.addListener(cast.onEvent);
+    cast.start = Promise.resolve().then(() => {
+      if (cast.detached || cast.stopping) throw new Error('Background render lease stopped before start');
+      return debuggerApi.sendCommand(target, 'Page.startScreencast', {
+        format: 'jpeg', quality: 1, maxWidth: 16, maxHeight: 16, everyNthFrame: 1,
+      });
+    }).then(() => {
+      cast.started = true;
+      entry.ready = true;
+      for (const id of cast.early) ack(id);
+    }).finally(() => cast.early.clear());
+    cast.start.catch(() => {
+      debuggerApi.onEvent.removeListener(cast.onEvent);
+      if (entry.cast === cast) {
+        entry.cast = null;
+        dispose(entry);
+      }
+    });
+    return cast.start;
+  }
+  function stopCast(entry) {
+    const cast = entry.cast;
+    if (!cast) return Promise.resolve();
+    if (cast.cleanup) return cast.cleanup;
+    cast.stopping = true;
+    debuggerApi.onEvent.removeListener(cast.onEvent);
+    cast.cleanup = cast.start.then(async () => {
+      if (cast.detached) return;
+      try {
+        await debuggerApi.sendCommand({tabId: entry.tabId}, 'Page.stopScreencast');
+      } catch (error) {
+        if (!cast.detached) await debuggerApi.sendCommand({tabId: entry.tabId}, 'Page.stopScreencast');
+      }
+    }, () => {}).then(() => {
+      if (entry.cast === cast) entry.cast = null;
+    }).catch(error => {
+      // Keep the reservation until a retry or detach proves this cast is gone.
+      cast.cleanup = null;
+      throw error;
+    });
+    return cast.cleanup;
+  }
+  async function start(tabId) {
+    if (capturing.has(tabId) || capture.pending(tabId)) throw new Error('A background capture is already pending for this tab');
+    let entry = leases.get(tabId);
+    if (entry && !entry.wanted) throw new Error('The previous background render lease is still stopping');
+    if (!entry) {
+      entry = {tabId, wanted: true, expiresAt: Date.now() + ttlMs};
+      leases.set(tabId, entry);
+      startCast(entry);
+    }
+    entry.expiresAt = Date.now() + ttlMs;
+    arm(entry);
+    try { await bounded(entry.cast.start); }
+    catch (error) { void stopEntry(entry).catch(() => {}); throw error; }
+    if (!entry.wanted || leases.get(tabId) !== entry) throw new Error('Background render lease stopped during start');
+    return status(tabId);
+  }
+  async function stop(tabId) {
+    return stopEntry(leases.get(tabId));
+  }
+  async function stopEntry(entry) {
+    if (!entry || leases.get(entry.tabId) !== entry) return inactive();
+    entry.wanted = false;
+    clearTimeout(entry.timer);
+    const cleanup = stopCast(entry).then(() => dispose(entry));
+    await bounded(cleanup);
+    return inactive();
+  }
+  function detached(tabId) {
+    const entry = leases.get(tabId);
+    if (!entry) return;
+    entry.wanted = false;
+    if (entry.cast) {
+      entry.cast.detached = true;
+      debuggerApi.onEvent.removeListener(entry.cast.onEvent);
+    }
+    dispose(entry);
+  }
+  async function takeScreenshot(tabId) {
+    if (capturing.has(tabId) || capture.pending(tabId)) throw new Error('A background capture is already pending for this tab');
+    capturing.add(tabId);
+    const entry = leases.get(tabId);
+    try {
+      if (entry) await bounded(stopCast(entry));
+      return await capture(tabId);
+    } finally {
+      capturing.delete(tabId);
+      if (entry?.wanted && leases.get(tabId) === entry && entry.expiresAt > Date.now()) {
+        // If a screenshot's late cleanup still owns CDP, end this lease safely.
+        if (capture.pending(tabId) || entry.cast) void stopEntry(entry).catch(() => {});
+        else void bounded(startCast(entry)).catch(() => stopEntry(entry).catch(() => {}));
+      }
+    }
+  }
+  return {start, stop, status, detached, takeScreenshot,
+    stopAll: () => Promise.allSettled([...leases.keys()].map(stop))};
 }
