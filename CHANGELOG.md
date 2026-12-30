@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased (1.37.0 protocol-compatible client patch)
+
+- Refuse native pointer-lock acquisition in current Chrome. Locked `look` checks actual document lock and reports loss without dispatching further input.
+- Explicit `look` canvas mode delivers bounded, tab-local pointer deltas to one unobscured top-level canvas without lock; game rotation is never inferred from dispatch.
+
 ## 1.37.0
 
 - `unthrottle` gains `operation=start|stop|status` for bounded background compositor activation in the current Chrome companion. The capture lease expires after at most 120 seconds. Check `game_probe.frame_health` for the actual animation rate and use `stop` to release the lease early.

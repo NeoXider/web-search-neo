@@ -1076,7 +1076,7 @@ New tabs are claimed before the daemon returns their IDs. Without a confirmed
 claim the daemon refuses tab input and scripting. Give each agent its own MCP
 client and each session its own `session_id`.
 
-CDP keys, clicks, touch and scripts address the tab's renderer only. For
+CDP keys, clicks, touch and scripts address the tab's renderer only. Native pointer lock cannot be guaranteed in an inactive tab; focus emulation can make `document.hasFocus()` true while the tab is inactive. The `current` mode does not try to acquire or release native pointer lock. Use `look` with `mode="canvas"` and a unique canvas selector only for applications that consume unlocked pointer motion. The tool checks the entire path and reports dispatched CSS-pixel deltas; the application may still require pointer lock. Do not substitute a foreground request or a game-specific cheat. For
 throttled workloads use `game_probe`, `unthrottle` or step mode where supported.
 Managed headless Chrome starts with `--disable-background-timer-throttling`,
 `--disable-backgrounding-occluded-windows` and `--disable-renderer-backgrounding`.
@@ -1772,9 +1772,9 @@ Browser automation is not limited to DOM forms. The compact contract covers comm
 | `input` | Mixes per-key `tap`/`hold`/`release` with pointer `click`, `double_click`, `hover`, `move`, `drag`, `press`, `release`, and `wheel`, using absolute coordinates, deltas, or unbounded relative motion, up to 16 entries of each kind. |
 | `press_keys` | Keyboard-only shortcut: 1-8 `keys` plus `key_action` (`tap`, `hold`, `release`), `repeat` (1-50), `hold_seconds`, `focus_mode` (`focus`, `click`, `none`), and `hold_frames` (1-30), which keeps a tap down across N released frames in `step` mode. |
 | `touch`, `touch_emulation` | `tap`, `press`, `move`, `release`, `swipe`, or `cancel` with up to ten simultaneous points; the emulation makes the page report `navigator.maxTouchPoints` and `ontouchstart` so a game's mobile code path actually runs. |
-| `pointer_lock` | Acquires, releases, or reports pointer lock for first-person controls; while locked, `coordinate_mode="relative"` moves without clamping to the viewport, which is what feeds `movementX`/`movementY`. |
+| `pointer_lock` | Reports pointer lock for first-person controls. Acquisition remains available in owned browser profiles. In `current` Chrome neither acquisition nor release of an existing native lock is requested; it never activates a tab. |
 | `render`, `step`, `release_inputs` | Control the animation gate and safely reset held input. |
-| `look` | Turns a pointer-locked camera by exactly `dx`/`dy`, split into `steps` relative moves over `duration_ms` (engines that clamp one big jump per frame still turn fully). |
+| `look` | Dispatches tab-local `dx`/`dy` steps. Default `mode="locked"` checks the actual document lock before each step and fails honestly on lock loss. `mode="canvas"` requires a unique top-level canvas `selector`, an unlocked document, and a previously positioned pointer inside the canvas. The entire rounded path must remain in its visible, unobscured bounds. The results describe dispatched movement, never a verified game turn. |
 | `wait_frames` | Lets N animation frames render - between the click that focuses a canvas and the first keys, which would otherwise be lost. |
 | `unthrottle` | When `game_probe.frame_health.throttled` is true, use `operation="start"` for bounded background compositor activation in current Chrome, `operation="status"` to inspect the lease and `operation="stop"` to release it early. The lease lasts at most 120 seconds; use `game_probe` to measure the actual `raf_fps`. |
 | `screenshot` `wait_frames`, `pointer` `coordinate_space="image"` | Every capture reports image size, CSS box, `device_pixel_ratio`, `scale`, `frame_id` and `changed_since_last`; `pointer` can aim directly in the last capture's pixels. |

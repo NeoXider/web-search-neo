@@ -434,8 +434,8 @@ _ACTION_NOTES = {
     },
     "pointer_lock": {
         "operation": "acquire|release|status",
-        "note": "After acquire, move with coordinate_mode='relative'.",
-        "movement": "Each move reports exactly the delta you sent; nothing recentres.",
+        "note": "Current Chrome does not acquire or release native pointer lock; those requests are refused without moving or clicking (release is already complete if unlocked). Read status before locked look.",
+        "movement": "The response reports dispatched deltas, not observed camera motion. An unlocked canvas can receive bounded tab-local deltas using look mode=canvas.",
         "frame_selector": _FRAME_CSS,
     },
     "touch": {

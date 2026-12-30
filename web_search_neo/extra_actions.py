@@ -8,6 +8,7 @@ work off the event loop, exactly like the ones in main.
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from typing import Any, Literal
 
@@ -182,32 +183,76 @@ async def browser_look(
     steps: int = 8,
     duration_ms: int = 160,
     frame_selector: str | None = None,
+    mode: Literal["locked", "canvas"] = "locked",
+    selector: str | None = None,
 ) -> dict[str, Any]:
-    """Turn a pointer-locked (FPS) camera smoothly: dx/dy split over `steps` relative moves.
+    """Dispatch tab-local pointer deltas, never certify a game camera turn.
 
-    One big jump arrives as one event, which many engines clamp per frame; a
-    series spread over duration_ms reads like a hand on a mouse. The sum of the
-    moves is exactly dx/dy. Acquire the lock first (pointer_lock acquire).
+    Locked mode observes the actual pointer lock before and throughout the turn.
+    Canvas mode explicitly permits bounded motion without lock on a top-level
+    canvas. First position the pointer within that canvas using a pointer action.
     """
     def run() -> dict[str, Any]:
+        if mode not in {"locked", "canvas"}:
+            raise ValueError("look mode must be 'locked' or 'canvas'")
+        if not math.isfinite(dx) or not math.isfinite(dy):
+            raise ValueError("Look deltas must be finite")
+        if mode == "canvas" and (not selector or frame_selector):
+            raise ValueError("Canvas mode requires a CSS selector for a top-level canvas; frame_selector is unsupported")
         count = max(1, min(int(steps), 60))
         pause = max(0.0, min(float(duration_ms), 5000.0)) / 1000.0 / count
+        steps_xy = [(round(dx * index / count), round(dy * index / count)) for index in range(count + 1)]
         sent_x = sent_y = 0.0
         started = time.monotonic()
-        for index in range(1, count + 1):
-            step_x = round(float(dx) * index / count) - sent_x
-            step_y = round(float(dy) * index / count) - sent_y
-            if step_x or step_y:
-                browser_tools.pointer_action("move", step_x, step_y, session_id=session_id,
-                                             coordinate_mode="relative", include_summary=False,
-                                             frame_selector=frame_selector)
-                sent_x, sent_y = sent_x + step_x, sent_y + step_y
-            if index < count and pause:
-                time.sleep(pause)
         session = _owned_session(session_id)
-        return {"success": True, "session_id": session_id, "moved_x": sent_x, "moved_y": sent_y,
-                "steps": count, "elapsed_ms": round((time.monotonic() - started) * 1000),
-                "pointer_locked": bool(session.pointer_locked)}
+
+        def result(success: bool, reason: str | None = None, error: str | None = None) -> dict[str, Any]:
+            return {"success": success, "session_id": session_id, "mode": mode,
+                    "moved_x": sent_x, "moved_y": sent_y, "steps": count,
+                    "elapsed_ms": round((time.monotonic() - started) * 1000),
+                    "pointer_locked": bool(session.pointer_locked), "reason": reason,
+                    "error": error or reason, "game_turn_verified": False}
+
+        with session.lock:
+            if mode == "locked":
+                browser_tools.read_pointer_lock(session, frame_selector)
+                if not session.pointer_locked:
+                    return result(False, "pointer_lock_missing")
+            else:
+                start_x, start_y = session.pointer_x, session.pointer_y
+                path = [(start_x + x, start_y + y) for x, y in steps_xy]
+                try:
+                    browser_tools.validate_canvas_look(session, selector, path)
+                except ValueError as exc:
+                    reason = "canvas_mode_requires_unlocked_pointer" if session.pointer_locked else "canvas_path_blocked"
+                    return result(False, reason, str(exc))
+            for index in range(1, count + 1):
+                if mode == "locked" and index > 1:
+                    browser_tools.read_pointer_lock(session, frame_selector)
+                    if not session.pointer_locked:
+                        return result(False, "pointer_lock_lost")
+                step_x = steps_xy[index][0] - sent_x
+                step_y = steps_xy[index][1] - sent_y
+                if step_x or step_y:
+                    if mode == "canvas":
+                        try:
+                            browser_tools.dispatch_canvas_look_step(session, selector, step_x, step_y)
+                        except ValueError as exc:
+                            reason = "pointer_lock_changed" if session.pointer_locked else "canvas_path_blocked"
+                            return result(False, reason, str(exc))
+                    else:
+                        browser_tools.pointer_action("move", step_x, step_y, session_id=session_id,
+                                                     coordinate_mode="relative", include_summary=False,
+                                                     frame_selector=frame_selector)
+                    sent_x, sent_y = sent_x + step_x, sent_y + step_y
+                if index < count and pause:
+                    time.sleep(pause)
+            browser_tools.read_pointer_lock(session, frame_selector)
+            if mode == "locked" and not session.pointer_locked:
+                return result(False, "pointer_lock_lost")
+            if mode == "canvas" and session.pointer_locked:
+                return result(False, "pointer_lock_changed")
+            return result(True)
     return await asyncio.to_thread(run)
 
 
@@ -236,7 +281,7 @@ ACTION_SPECS = (
     ("downloads", browser_downloads, "page", "List files the session downloaded into its own folder."),
     ("wait_frames", browser_wait_frames, "game", "Let N animation frames render, e.g. between a click and keys."),
     ("unthrottle", browser_unthrottle, "game", "Measure RAF; operation start/stop/status controls a 120s background render lease for current Chrome."),
-    ("look", browser_look, "game", "Turn a pointer-locked camera smoothly by dx/dy in steps."),
+    ("look", browser_look, "game", "Dispatch tab-local pointer deltas in locked or bounded canvas mode."),
     # 1.27.0: one entry, two readings - the challenge's own kind, or the id the site publishes.
     # `verify` stays off the contract: spending an answer needs a sure measurement first, so
     # captcha_actions.captcha_verify is reached through web_action only when you ask for it.

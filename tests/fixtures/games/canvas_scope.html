@@ -1,0 +1,10 @@
+<!doctype html><html><head><meta charset="utf-8"><title>WSN native canvas pointer QA</title><link rel="icon" href="data:,"><style>body{background:#17212d;color:white;font:16px monospace;margin:20px}canvas{display:block;border:2px solid #89bbdf;background:#21384c}pre{max-width:850px;white-space:pre-wrap}</style></head><body><h1>Native canvas pointer QA</h1><canvas id="pad" width="700" height="400" tabindex="0"></canvas><pre id="report"></pre><script>
+const canvas=document.querySelector('#pad'),ctx=canvas.getContext('2d');
+ctx.strokeStyle='#9ad3ff';ctx.beginPath();ctx.moveTo(330,200);ctx.lineTo(370,200);ctx.moveTo(350,180);ctx.lineTo(350,220);ctx.stroke();
+const events=[];
+function record(e){events.push({type:e.type,trusted:e.isTrusted,x:e.clientX??null,y:e.clientY??null,dx:e.movementX??null,dy:e.movementY??null,button:e.button??null,key:e.key??null,code:e.code??null,buttons:e.buttons??null,locked:document.pointerLockElement===canvas});document.querySelector('#report').textContent=JSON.stringify(events.slice(-8),null,2)}
+for(const type of ['pointermove','mousemove','pointerdown','pointerup','click','contextmenu'])canvas.addEventListener(type,record);canvas.addEventListener('contextmenu',event=>event.preventDefault());
+for(const type of ['pointerlockchange','pointerlockerror','keydown','keyup'])document.addEventListener(type,record);
+// Native pointer lock is deliberately never requested by this fixture.
+window.fixtureSnapshot=()=>({rect:{x:canvas.getBoundingClientRect().left,y:canvas.getBoundingClientRect().top,w:canvas.clientWidth,h:canvas.clientHeight},focus:document.hasFocus(),visibility:document.visibilityState,locked:document.pointerLockElement===canvas,virtual:!!document[Symbol.for('web-search-neo.pointer-lock')],events:events.slice(-150)});
+</script></body></html>

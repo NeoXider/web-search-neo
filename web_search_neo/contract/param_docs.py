@@ -67,10 +67,12 @@ _BY_ACTION: dict[str, dict[str, str]] = {
         "clear": "Empty the dialog log after reading it.",
     },
     "look": {
-        "dx": "Horizontal turn in movement pixels (movementX total).",
+        "dx": "Horizontal dispatched pointer delta in CSS pixels; camera rotation is not verified.",
         "dy": "Vertical turn in movement pixels (movementY total).",
         "steps": "Relative moves the turn is split into (1-60).",
-        "duration_ms": "Time the whole turn takes.",
+        "duration_ms": "Target time for the motion; browser transport can take longer.",
+        "mode": "locked (default, requires actual pointer lock) | canvas (explicit bounded motion without lock).",
+        "selector": "Canvas mode only: CSS selector of exactly one unobscured top-level canvas.",
     },
     "wait": {"script": "Same semantics as run_script; the wait ends when it returns a truthy value."},
     "http_request": {

@@ -394,7 +394,7 @@ _SKILL_SECTIONS: dict[str, dict[str, Any]] = {
             "Focus lands on the next frames: after the click that focuses a canvas, wait_frames {frames: 2-3} before keys, or the first keys are lost.",
             "Fresh frames: screenshot wait_frames=N renders N frames first; frame_id and changed_since_last tell a new image from a repeat.",
             "Aiming from an image: every screenshot reports image size, css_box, device_pixel_ratio and scale; pointer coordinate_space='image' takes the image's pixels directly.",
-            "FPS / gaze cameras: pointer_lock acquire, then look {dx, dy, steps, duration_ms} turns smoothly (a single big relative move is clamped by many engines); pointer_lock status reports the lock.",
+            "FPS / gaze cameras: pointer_lock status must confirm lock before look {dx, dy, steps, duration_ms}. Current Chrome never requests native pointer lock. For unlocked canvas motion use look {mode: canvas, selector, dx, dy} after positioning inside the canvas; this dispatches deltas, not verified game rotation.",
             "A policy that outputs probabilities (RL agent, JEPA-style model, classifier): env op='define' {actions: [{name, hold, tap, click}], frames_per_step, observe: {pixels: {selector, width, height, gray}, script}, reward, done}, op='reset' {url, seed}, then op='step' with act (name or index) or probs [one weight per action] (choose sample|argmax, temperature); per-key mode: define keys=[...], step key_probs [one per key] or pressed [names], frames = how long; op='close'. scripts/wsn_env.py is a Gymnasium-style client.",
         ],
         "avoid": [
