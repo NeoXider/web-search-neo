@@ -31,6 +31,7 @@ from web_search_neo import bridge_auth
 from web_search_neo import bridge_daemon
 from web_search_neo import bridge_handshake, frozen_tabs
 from web_search_neo.bridge_attach import AttachWait, attach_debugger
+from web_search_neo.bridge_control import request_control
 from web_search_neo.chrome_availability import chrome_running, current_profile_forbidden, unavailable
 from web_search_neo.bridge_patience import Patience, patient
 from web_search_neo.cdp import element_handles
@@ -1130,37 +1131,8 @@ class ChromeBridge:
     def _control(
         self, method: str, fields: dict[str, Any] | None = None, timeout: float = 5.0, *, start: bool = True
     ) -> Any:
-        """Ask the daemon something about itself, rather than asking the browser."""
-        if start:
-            self.start()
-        with self._state_lock:
-            connection = self._daemon
-            if connection is None:
-                raise ChromeBridgeError(
-                    f"No bridge daemon is linked, so '{method}' could not be asked"
-                )
-            request_id = uuid.uuid4().hex
-            pending = _PendingRequest(event=threading.Event(), connection=connection)
-            self._pending[request_id] = pending
-        try:
-            payload = json.dumps(
-                {"type": "control", "id": request_id, "method": method, **(fields or {})}
-            )
-            try:
-                with self._send_lock:
-                    connection.send(payload)
-            except Exception as exc:
-                raise ChromeBridgeError(
-                    f"The bridge daemon link dropped while asking '{method}': {exc}"
-                ) from exc
-            if not pending.event.wait(max(0.1, timeout)):
-                raise TimeoutError(f"The bridge daemon did not answer '{method}'")
-            if pending.error:
-                raise ChromeBridgeError(str(pending.error))
-            return pending.result
-        finally:
-            with self._state_lock:
-                self._pending.pop(request_id, None)
+        return request_control(self, method, fields, timeout, start=start,
+                               pending_factory=_PendingRequest, error_type=ChromeBridgeError)
 
     def launch_default_profile(self, window_mode: str, wait_seconds: float) -> bool:
         """Broker a refused Windows startup through the existing authenticated daemon."""

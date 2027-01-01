@@ -38,6 +38,7 @@ import uuid
 
 from web_search_neo import auto_update, bridge_auth, node_link
 from web_search_neo.bridge_claims import check_tab_claim, claim_is_own, js_number_tab_id, same_agent
+from web_search_neo.bridge_control import answer_control
 from web_search_neo.bridge_handshake import SOCKET_LOGGER, TOKEN_MISMATCH_REASON, answer_plain_http, authenticate_peer  # noqa: F401
 from web_search_neo.bridge_outbox import Outbox
 from web_search_neo.process_probe import process_alive
@@ -1049,73 +1050,7 @@ class BridgeDaemon:
             return check_tab_claim(self._claims, self._clients, client, method, params)
 
     def _answer_control(self, client: _Client, message: dict[str, Any]) -> None:
-        method = message.get("method")
-        if method == "status":
-            client.send_quietly(
-                {"type": "control_result", "id": message.get("id"), "result": self.status()}
-            )
-            return
-        if method == "launch_default_profile":
-            # This control path is available only after the local client handshake.
-            # Never accept executable paths or flags, even from an authenticated peer.
-            response = {"type": "control_result", "id": message.get("id")}
-            try:
-                if set(message) != {"type", "id", "method", "window_mode", "wait_seconds"}:
-                    raise ValueError("Invalid Chrome startup control fields")
-                headers = getattr(getattr(client.connection, "request", None), "headers", None)
-                if headers is None or "Origin" in headers:
-                    raise ValueError("Chrome startup requires an authenticated local non-browser client")
-                from web_search_neo.chrome_availability import broker_default_profile
-                launched = broker_default_profile(message["window_mode"], message["wait_seconds"],
-                                                  lambda: self.status()["connected"])
-                response["result"] = {"launched": launched}
-            except (OSError, ValueError, TimeoutError) as exc:
-                response["error"] = str(exc)
-            client.send_quietly(response)
-            return
-        if method == "claim_tab":
-            client.send_quietly(
-                {
-                    "type": "control_result",
-                    "id": message.get("id"),
-                    "result": self._claim_tab(
-                        client, message.get("tab_id"), message.get(BROWSER_RUN_KEY)
-                    ),
-                }
-            )
-            return
-        if method == "release_tab":
-            client.send_quietly(
-                {
-                    "type": "control_result",
-                    "id": message.get("id"),
-                    "result": self._release_tab(client, message.get("tab_id")),
-                }
-            )
-            return
-        if method == "shutdown":
-            reason = str(message.get("reason") or "no reason given")
-            LOGGER.info("Bridge client %s asked the daemon to exit: %s", client.label, reason)
-            client.send_quietly(
-                {
-                    "type": "control_result",
-                    "id": message.get("id"),
-                    "result": {"stopping": True, "version": self.version, "pid": os.getpid()},
-                }
-            )
-            # Stopping the server closes this very socket, so it cannot run on
-            # the thread that still has to return from this handler.
-            threading.Thread(
-                target=self.shutdown, name="web-search-neo-bridge-stop", daemon=True
-            ).start()
-            return
-        client.send_quietly(
-            {
-                "type": "control_result",
-                "id": message.get("id"),
-                "error": f"Unknown bridge control method {method!r}",
-            }
-        )
+        answer_control(self, client, message, browser_run_key=BROWSER_RUN_KEY, logger=LOGGER)
 
     def _fail_routes(
         self, message: str, extension: Any | None = None, client: _Client | None = None

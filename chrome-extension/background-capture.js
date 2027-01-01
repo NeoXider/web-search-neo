@@ -191,3 +191,64 @@ export function createBackgroundRenderLease(debuggerApi, capture, ttlMs = 120000
   return {start, stop, status, detached, takeScreenshot,
     stopAll: () => Promise.allSettled([...leases.keys()].map(stop))};
 }
+
+// Companion command and lifecycle integration for the bounded render lease.
+// The worker supplies its own authenticated connection and tracked-tab state.
+export function createBackgroundRenderControls({
+  debuggerApi, tabsApi, onPause, ensureDebugger, requireBackgroundTab,
+  refuseWhilePaused, connectionReady, attachedTabs, restoreState, forgetTab,
+}) {
+  const capture = createBackgroundCapture(debuggerApi);
+  const lease = createBackgroundRenderLease(debuggerApi, capture);
+  onPause(() => { void lease.stopAll(); });
+  tabsApi.onActivated?.addListener(({tabId}) => { void lease.stop(tabId).catch(() => {}); });
+
+  const commands = {
+    async "capture.viewport"({tabId}) {
+      await ensureDebugger(Number(tabId));
+      return lease.takeScreenshot(Number(tabId));
+    },
+    async "renderLease.start"({tabId}, connection) {
+      const numericId = Number(tabId);
+      await requireBackgroundTab(numericId);
+      await refuseWhilePaused("renderLease.start");
+      if (!connectionReady(connection)) throw new Error("The bridge connection closed before render lease start.");
+      if (!attachedTabs.has(numericId)) throw new Error("Attach the tab debugger before starting a background render lease.");
+      return lease.start(numericId);
+    },
+    async "renderLease.stop"({tabId}) { return lease.stop(Number(tabId)); },
+    async "renderLease.status"({tabId}) { return lease.status(Number(tabId)); },
+    async "debugger.detach"({tabId}) {
+      const numericId = Number(tabId);
+      await restoreState();
+      void lease.stop(numericId).catch(() => {});
+      if (!attachedTabs.has(numericId)) return {detached: false};
+      await debuggerApi.detach({tabId: numericId}).catch(() => {});
+      forgetTab(numericId);
+      return {detached: true};
+    },
+  };
+
+  function requireClaim(method, agent) {
+    if (method.startsWith("renderLease.") &&
+        (typeof agent?.label !== "string" || !agent.label.trim() || agent.claim_holder !== agent.label)) {
+      throw new Error("A background render lease requires the requesting agent to own the tab claim.");
+    }
+  }
+
+  function registerLifecycle() {
+    debuggerApi.onDetach.addListener(source => {
+      // Keep the buffer: whatever the page logged before the detach is still useful.
+      if (source.tabId) {
+        lease.detached(source.tabId);
+        forgetTab(source.tabId, false);
+      }
+    });
+    tabsApi.onRemoved.addListener(tabId => {
+      lease.detached(tabId);
+      forgetTab(tabId);
+    });
+  }
+
+  return {lease, commands, requireClaim, registerLifecycle};
+}

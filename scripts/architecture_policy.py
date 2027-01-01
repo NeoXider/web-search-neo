@@ -32,7 +32,8 @@ LEGACY_MAX_LINES = {
     # Lowered 8513 -> 8497 (1.31.1): the chromedriver cache lookup moved to chromedriver_cache.py,
     # which paid for the beforeunload guard hooks (quiet_unload.py holds the logic).
     # 1.32: companion startup and debugger-banner guidance live beside bootstrap.
-    "web_search_neo/browser_tools.py": 8382,
+    # Canvas-scoped look and native pointer-lock flow moved to cdp/canvas_scope.py.
+    "web_search_neo/browser_tools.py": 8333,
     # Raised 2680 -> 2706 (2026-10-13) for the update_companion action and its tool:
     # the pull, the refusal rules and the reload all live in companion_update.py, so
     # this file only carries the call and what it says it refuses.
@@ -62,7 +63,8 @@ LEGACY_MAX_LINES = {
     # timeout (try/except around Runtime.evaluate in _evaluate and execute_cdp_cmd, a short
     # _terminate_execution) and marks the tab frozen; the terminate request, the fresh-tab
     # recovery and the timeout message live in frozen_tabs.py.
-    "web_search_neo/chrome_bridge.py": 2062,
+    # Authenticated client control request lifecycle moved to bridge_control.py.
+    "web_search_neo/chrome_bridge.py": 2045,
     # Raised 1734 -> 1738 (2026-10-13) for the popup Update button's message: it
     # reuses the reload command the daemon already had, so this is one branch.
     # Raised 1738 -> 1741 (2026-10-21) for the popup's Computers tab and Take over: one
@@ -78,11 +80,13 @@ LEGACY_MAX_LINES = {
     # paid for the beforeunload wiring (quiet-unload.js holds the logic).
     # Corrected 1592 -> 1600 (2026-12-25, 1.35.0): the file has been 1600 lines since
     # the toolbar-click popup fix (9b64e0f); the policy value was stale.
-    "chrome-extension/service-worker.js": 1600,
+    # Background render lease commands and lifecycle moved to background-capture.js.
+    "chrome-extension/service-worker.js": 1595,
     # Lowered 1163 -> 1162 (2026-10-21): the popup's nodes frames are answered by
     # node_link.py; the one-line hello_ack freed the room for that branch and for
     # the one call that starts this computer's node when the companion connects.
-    "web_search_neo/bridge_daemon.py": 1155,
+    # Authenticated daemon control routing moved to bridge_control.py.
+    "web_search_neo/bridge_daemon.py": 1108,
     "web_search_neo/macros.py": 849,
     # Raised 800 -> 817 (2026-10-13) for the badge the user asked to see: a minute
     # of green instead of thirty seconds, and a full-size opaque corner mark. The
@@ -128,6 +132,7 @@ EXTERNAL_DEPENDENCIES = {
 
 EXCLUDED_DIRECTORIES = frozenset({
     ".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache",
+    ".demo",  # gitignored local demo environments; installed packages are not production source
     ".mypy_cache", ".ruff_cache", ".opencode", "tests", "vendor", "generated",
     "build", "dist",
 })

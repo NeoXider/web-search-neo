@@ -18,7 +18,7 @@ import {
   trackPending,
 } from "./events.js";
 import {agentMessage, applyGlobalBadge, jobCommands, noteAgentCommand} from "./agent-badges.js";
-import {createBackgroundCapture, createBackgroundRenderLease} from "./background-capture.js";
+import {createBackgroundRenderControls} from "./background-capture.js";
 import {createTabFollower} from "./tab-follow.js";
 import {selfCodeHash} from "./code-hash.js";
 import {PROTOCOL_VERSION, advanceHandshake, bytesToHex, loadBridgeToken, newNonce} from "./bridge-auth.js";
@@ -495,10 +495,12 @@ async function resolveFrame(tabId, selector) {
   return {sameOrigin: false, sessionId: attached.sessionId, url: info.src};
 }
 
-const captureBackground = createBackgroundCapture(chrome.debugger);
-const renderLease = createBackgroundRenderLease(chrome.debugger, captureBackground);
-onPause(() => { void renderLease.stopAll(); });
-chrome.tabs.onActivated?.addListener(({tabId}) => { void renderLease.stop(tabId).catch(() => {}); });
+const renderControls = createBackgroundRenderControls({
+  debuggerApi: chrome.debugger, tabsApi: chrome.tabs, onPause, ensureDebugger,
+  requireBackgroundTab, refuseWhilePaused, connectionReady: connection => enabled && isLiveConnection(connection),
+  attachedTabs, restoreState, forgetTab,
+});
+const renderLease = renderControls.lease;
 const tabFollower = createTabFollower(chrome.tabs, chrome.storage?.session);
 const nodeRelay = createNodeRelay(() => (isLiveConnection(socket) ? socket : null));
 const commands = {
@@ -509,20 +511,7 @@ const commands = {
     return tabFollower.resolve(tabId);
   },
 
-  async "capture.viewport"({tabId}) {
-    await ensureDebugger(Number(tabId));
-    return renderLease.takeScreenshot(Number(tabId));
-  },
-  async "renderLease.start"({tabId}, connection) {
-    const numericId = Number(tabId);
-    await requireBackgroundTab(numericId);
-    await refuseWhilePaused("renderLease.start");
-    if (!enabled || !isLiveConnection(connection)) throw new Error("The bridge connection closed before render lease start.");
-    if (!attachedTabs.has(numericId)) throw new Error("Attach the tab debugger before starting a background render lease.");
-    return renderLease.start(numericId);
-  },
-  async "renderLease.stop"({tabId}) { return renderLease.stop(Number(tabId)); },
-  async "renderLease.status"({tabId}) { return renderLease.status(Number(tabId)); },
+  ...renderControls.commands,
   async "tabs.list"() {
     const [tabs, groups] = await Promise.all([chrome.tabs.query({}), groupMap()]);
     return tabs
@@ -735,15 +724,7 @@ const commands = {
     return ensureDebugger(Number(tabId));
   },
 
-  async "debugger.detach"({tabId}) {
-    const numericId = Number(tabId);
-    await restoreState();
-    void renderLease.stop(numericId).catch(() => {});
-    if (!attachedTabs.has(numericId)) return {detached: false};
-    await chrome.debugger.detach({tabId: numericId}).catch(() => {});
-    forgetTab(numericId);
-    return {detached: true};
-  },
+
 
   // Third-party response stubs over the Fetch domain. mock.add stores one
   // pattern for the tab and re-arms Fetch.enable with the whole pattern set
@@ -947,18 +928,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   }
 });
 
-chrome.debugger.onDetach.addListener(source => {
-  // Keep the buffer: whatever the page logged before the detach is still useful.
-  if (source.tabId) {
-    renderLease.detached(source.tabId);
-    forgetTab(source.tabId, false);
-  }
-});
-
-chrome.tabs.onRemoved.addListener(tabId => {
-  renderLease.detached(tabId);
-  forgetTab(tabId);
-});
+renderControls.registerLifecycle();
 
 // A command runs for as long as attaching a debugger or loading a page takes,
 // and the socket can be replaced meanwhile. Answering into whatever socket is
@@ -993,12 +963,7 @@ export async function handleCommand(connection, message) {
   try {
     await restoreState();
     await refuseWhilePaused(method); // the popup's Take over: the person drives, agents wait
-    if (method.startsWith("renderLease.")) {
-      const agent = message.agent;
-      if (typeof agent?.label !== "string" || !agent.label.trim() || agent.claim_holder !== agent.label) {
-        throw new Error("A background render lease requires the requesting agent to own the tab claim.");
-      }
-    }
+    renderControls.requireClaim(method, message.agent);
     params = method === "tabs.resolve" ? raw : await tabFollower.redirect(raw);
     if (params !== raw) {
       // The daemon authorized the original ID. The server must claim the
