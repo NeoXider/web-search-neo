@@ -40,6 +40,18 @@ def _mcp_version() -> str:
         return "unknown"
 
 
+def set_server_version(version: str, *servers: FastMCP) -> None:
+    """Use the low-level Server's version in MCP initialization metadata.
+
+    FastMCP does not accept a version argument on supported SDK releases;
+    otherwise the low-level Server reports the installed MCP SDK version.
+    """
+    for server in servers:
+        low_level = getattr(server, "_mcp_server", None)
+        if low_level is None or not hasattr(low_level, "version"):
+            raise RuntimeError(f"installed mcp {_mcp_version()} does not expose a low-level server version")
+        low_level.version = version
+
 def tool_registry(server: FastMCP) -> dict[str, Any]:
     """FastMCP's name -> Tool map (``server._tool_manager._tools``)."""
     manager = getattr(server, "_tool_manager", None)

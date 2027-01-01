@@ -9,16 +9,25 @@ installed.
 
 ## 1. Requirements
 
-- Python 3.10, 3.11, 3.12, or 3.13 available as `python` or `python3`.
+- Python 3.13 recommended. Python 3.10, 3.11 and 3.12 remain compatible.
 - Git.
 - Google Chrome 116+ for browser automation and the built-in Google search provider. Plain HTTP fetches work without Chrome.
 - Windows, Linux, or macOS supported by Selenium Manager. The companion is installed by
   three clicks in your own Chrome, which works anywhere Chrome supports extensions.
 
-Check the commands before continuing. Use `python3` if that is your Python command.
+Check the selected interpreter before continuing.
 
-```text
-python --version
+Windows PowerShell:
+
+```powershell
+py -3.13 --version
+git --version
+```
+
+Linux or macOS:
+
+```bash
+python3.13 --version
 git --version
 ```
 
@@ -35,18 +44,20 @@ Create the environment in the checkout and install dependencies with its interpr
 On Windows PowerShell, run
 
 ```powershell
-python -m venv .venv
+py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
 On Linux or macOS, run
 
 ```bash
-python3 -m venv .venv
+python3.13 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 ```
 
-For LM Studio, continue to [section 4](#4-lm-studio-configuration).
+For a compatible older Python version, use its explicit interpreter in the
+virtual-environment command and the matching version in the configuration
+generator. For LM Studio, continue to [section 4](#4-lm-studio-configuration).
 For later shell commands that use `python`, activate the environment first
 (`.\.venv\Scripts\Activate.ps1` on PowerShell or `. .venv/bin/activate` on Linux/macOS)
 or substitute the interpreter path from the install command above.
@@ -93,23 +104,30 @@ written and moved with ordinary file tools, and `macro op=validate` checks one b
 From the checkout, generate the entry for this machine. On Windows PowerShell, run
 
 ```powershell
-.\.venv\Scripts\python.exe scripts/make_mcp_config.py --print
+.\.venv\Scripts\python.exe scripts/make_mcp_config.py --print --require-python 3.13
 ```
 
 On Linux or macOS, run
 
 ```bash
-.venv/bin/python scripts/make_mcp_config.py --print
+.venv/bin/python scripts/make_mcp_config.py --print --require-python 3.13
 ```
 
 `--print` leaves the repository's portable `mcp_servers.json` unchanged.
+`--require-python 3.13` checks the actual checkout `.venv` console interpreter
+and confirms its Python version before emitting or writing configuration.
+For an older compatible environment, specify its matching major/minor
+version. Without `--require-python`, the generator retains its automatic
+interpreter selection.
 In LM Studio's MCP configuration, merge only the generated `web-search-neo`
-entry into `mcpServers`. Preserve the other servers and any custom environment
-settings. If the configuration is empty, paste the complete JSON object.
+entry into `mcpServers`. Preserve the other servers and custom Web Search Neo
+environment values. If the configuration is empty, paste the complete JSON object.
 
-Keep the absolute paths in `command` and `cwd`, along with `args` and any `env` fields.
-On Windows the generator prefers a windowless `pythonw.exe` and may select
-the base interpreter with `env.__PYVENV_LAUNCHER__` pointing into `.venv`.
+Use the generated `command`, `cwd`, and `args`. On Windows the generator
+prefers a windowless `pythonw.exe` and may select the base interpreter with
+`env.__PYVENV_LAUNCHER__` pointing into `.venv`. Replace that launcher variable
+with the generated value, or remove the old one if the generated entry has
+none. Retain your other custom `env` fields.
 If the command is just `python` or `pythonw`, check that the environment was
 created in the checkout and rerun the generator. Regenerate after moving the clone.
 
@@ -117,6 +135,52 @@ Toggle the MCP integration off and on, or restart LM Studio. The server should e
 
 If an older prompt or client still requires the previous individual tool names, set `WEB_SEARCH_NEO_LEGACY_TOOLS=1` for that server process. Compact mode remains the recommended default.
 
+### Migrating to Python 3.13
+
+Check the environment in the checkout. If `.venv` already uses Python 3.13,
+keep it and install the requirements with its interpreter. For an older
+`.venv`, finish running agents and stop the MCP clients that use it before
+renaming the environment as a backup and creating the new one.
+
+Windows PowerShell:
+
+```powershell
+# Run the rename only if this checkout has an older .venv.
+Rename-Item -LiteralPath .venv -NewName .venv-python-backup
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe scripts/make_mcp_config.py --print --require-python 3.13
+```
+
+Linux or macOS:
+
+```bash
+# Run the rename only if this checkout has an older .venv.
+mv .venv .venv-python-backup
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python scripts/make_mcp_config.py --print --require-python 3.13
+```
+
+Choose an unused backup name if one already exists. Merge the generated
+entry into each MCP client that launches this checkout, including clients
+which use a launcher or an older Python path outside `.venv`. Apply the
+interpreter environment changes described above and preserve the client's
+other settings.
+
+Finish or park active browser sessions before stopping the old MCP servers.
+A nonpersistent agent-opened tab can close when its MCP server exits; an
+attached user tab is handed back. The existing Chrome profile can remain
+open during this change.
+
+With the old MCP servers stopped, use the new interpreter to stop an old
+LAN node (`main.py --node --stop`) and then an old bridge daemon
+(`main.py --bridge --stop`), if they are running. Restart or toggle the MCP
+servers in their clients using the generated configuration. A fresh MCP
+server process starts with the new interpreter and the next bridge
+connection starts the daemon from that environment. LAN sharing reconnects
+through the new bridge. The bridge updates its Start with Windows
+registration on a companion connection when enabled.
 ### Optional Codex-compatible skill
 
 The server describes itself: `web_info()` with no arguments returns every action with its

@@ -2,6 +2,8 @@
 
 ## Unreleased (1.37.0 protocol-compatible client patch)
 
+- Recommend Python 3.13 for new checkouts and add `make_mcp_config.py --require-python MAJOR.MINOR` to verify the actual checkout virtualenv before generating a client entry.
+- Report the Web Search Neo version in MCP initialization metadata for both compact and legacy tool modes.
 - Refuse native pointer-lock acquisition in current Chrome. Locked `look` checks actual document lock and reports loss without dispatching further input.
 - Explicit `look` canvas mode delivers bounded, tab-local pointer deltas to one unobscured top-level canvas without lock; game rotation is never inferred from dispatch.
 

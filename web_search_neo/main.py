@@ -24,13 +24,12 @@ from web_search_neo import msp_search
 from web_search_neo import plugins
 from web_search_neo import shim_bypass
 from web_search_neo.log_setup import configure_server_log
-from web_search_neo.mcp_compat import ReportingFastMCP, registered_tool, publish_action_envelope, info_result
+from web_search_neo.mcp_compat import ReportingFastMCP, registered_tool, publish_action_envelope, info_result, set_server_version
 from web_search_neo.action_calls import ACTION_KEY_ALIASES, unsupported_action_error
 from web_search_neo.web_client import clamp_timeout, request
 from web_search_neo.fetch import api as fetch_api
 from web_search_neo.fetch import content as fetch_content
 from web_search_neo import dispatch
-
 
 __version__ = "1.37.0"
 
@@ -1877,6 +1876,7 @@ mcp = ReportingFastMCP(  # failed web_action batches come back with isError=true
     "Web Search Neo",
     instructions=_SERVER_INSTRUCTIONS,
 )
+set_server_version(__version__, mcp, legacy_mcp)
 
 
 @dataclass(frozen=True)

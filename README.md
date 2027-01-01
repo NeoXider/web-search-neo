@@ -21,8 +21,9 @@ it opens an isolated browser. [Plugins](docs/extending.md) can add other provide
 
 ## Quick start
 
-Install Git, Python 3.10–3.13 and Google Chrome 116+ for browser actions.
-Clone the repository, then run the commands for your platform from its root.
+Install Git, Python 3.13 (recommended) and Google Chrome 116+ for browser actions.
+Python 3.10–3.12 are also supported. Clone the repository, then run the
+commands for your platform from its root.
 
 ```sh
 git clone https://github.com/NeoXider/web-search-neo.git
@@ -32,26 +33,33 @@ cd web-search-neo
 **Windows (PowerShell)**
 
 ```powershell
-python -m venv .venv
+py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe scripts/make_mcp_config.py --print
+.\.venv\Scripts\python.exe scripts/make_mcp_config.py --print --require-python 3.13
 ```
 
 **macOS or Linux**
 
 ```sh
-python3 -m venv .venv
+python3.13 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python scripts/make_mcp_config.py --print
+.venv/bin/python scripts/make_mcp_config.py --print --require-python 3.13
 ```
+
+The version check ensures that the checkout's `.venv` reports Python 3.13
+before generating the configuration. For a compatible older Python version,
+substitute its interpreter and matching `--require-python` value.
+See [migrating an existing installation](INSTALL.md#migrating-to-python-313).
 
 ## Connect to LM Studio
 
 1. Open the MCP configuration in LM Studio. For an empty configuration, paste
    the printed JSON. Otherwise, copy just the `web-search-neo` entry into your
    existing `mcpServers` object.
-2. Keep the generated `command`, `args`, `cwd` and any `env` values together.
-   They point the client at this checkout and its virtual environment.
+2. Use the generated `command`, `args`, `cwd` and interpreter environment.
+   Preserve other custom environment values in the Web Search Neo entry.
+   Replace or remove its old `__PYVENV_LAUNCHER__` according to the generated
+   entry.
 3. Save and restart the MCP server in the client. The client starts it over
    stdio. Call `web_info` with `{"topic":"capabilities"}` to check the connection.
 

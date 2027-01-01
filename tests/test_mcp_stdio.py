@@ -106,3 +106,12 @@ def test_stdio_server_exposes_compact_discovery_and_action_tools(local_site):
                 assert "Unsupported action" in failed_payload["results"][0]["error"]
 
     asyncio.run(exercise_server())
+
+
+def test_mcp_initialization_version_reports_project_version_for_both_surfaces():
+    from web_search_neo import main
+
+    for server in (main.mcp, main.legacy_mcp):
+        options = server._mcp_server.create_initialization_options()
+        assert options.server_version == main.__version__
+        assert options.server_name == "Web Search Neo"

@@ -15,6 +15,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 VENV_COMMANDS = {".venv/Scripts/pythonw.exe", ".venv/Scripts/python.exe", ".venv/bin/python"}
 
@@ -208,3 +210,106 @@ def test_make_mcp_config_bypasses_a_launcher_redirector(tmp_path):
     # No base interpreter, no bypass: the venv launcher is the entry again.
     base_pythonw.unlink()
     assert make_mcp_config.entry_for(tmp_path)["command"] == venv_pythonw.as_posix()
+
+
+def _gate_fixture(tmp_path, monkeypatch):
+    generator = _import_generator()
+    monkeypatch.setattr(generator, "repo_root", lambda: tmp_path)
+    (tmp_path / "main.py").write_text("", encoding="utf-8")
+    config = tmp_path / "client.json"
+    original = '{"mcpServers":{"foreign":{"command":"node"}}}'
+    config.write_text(original, encoding="utf-8")
+    console = tmp_path / (".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python")
+    monkeypatch.setattr(sys, "argv", ["make_mcp_config.py", "--out", str(config), "--require-python", "3.13"])
+    return generator, config, original, console
+
+
+def _probe_result(args, prefix, base_prefix, version="3.13", returncode=0, stderr=""):
+    return subprocess.CompletedProcess(args, returncode,
+                                       json.dumps({"version": version, "prefix": str(prefix),
+                                                   "base_prefix": str(base_prefix)}), stderr)
+
+
+def test_version_gate_uses_checkout_console_and_preserves_default_generator(tmp_path, monkeypatch, capsys):
+    generator, config, original, console = _gate_fixture(tmp_path, monkeypatch)
+    console.parent.mkdir(parents=True)
+    console.write_bytes(b"fixture")
+    monkeypatch.setenv("__PYVENV_LAUNCHER__", "old-env/python.exe")
+    monkeypatch.setenv("PYTHONHOME", "old-python-home")
+    monkeypatch.setenv("PYTHONPATH", "old-python-path")
+
+    def probe(args, **kwargs):
+        assert args[:3] == [str(console), "-I", "-c"]
+        assert kwargs["cwd"] == tmp_path and kwargs["capture_output"] and kwargs["text"]
+        assert kwargs["timeout"] == generator._VERSION_PROBE_TIMEOUT and kwargs["check"] is False
+        assert not any(key in kwargs["env"] for key in ("__PYVENV_LAUNCHER__", "PYTHONHOME", "PYTHONPATH"))
+        assert kwargs["creationflags"] == (getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0)
+        return _probe_result(args, tmp_path / ".venv", tmp_path / "base-python")
+
+    monkeypatch.setattr(generator.subprocess, "run", probe)
+    assert generator.main() == 0
+    result = json.loads(config.read_text(encoding="utf-8"))
+    assert result["mcpServers"]["foreign"] == {"command": "node"}
+    assert result["mcpServers"]["web-search-neo"] == generator.entry_for(tmp_path)
+    capsys.readouterr()
+    # Printing a verified configuration preserves the input file bytewise.
+    config.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [*sys.argv, "--print"])
+    assert generator.main() == 0
+    assert json.loads(capsys.readouterr().out)["mcpServers"]["web-search-neo"] == generator.entry_for(tmp_path)
+    assert config.read_text(encoding="utf-8") == original
+
+
+def test_version_gate_missing_venv_does_not_fall_back_to_path_or_write(tmp_path, monkeypatch, capsys):
+    generator, config, original, _ = _gate_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(generator.subprocess, "run", lambda *a, **k: pytest.fail("must not launch PATH Python"))
+    assert generator.main() == 1
+    assert "checkout .venv console interpreter is missing" in capsys.readouterr().err
+    assert config.read_text(encoding="utf-8") == original
+    config.unlink()
+    assert generator.main() == 1
+    assert not config.exists()
+
+
+@pytest.mark.parametrize("problem", ["mismatch", "outside-venv", "base-prefix", "invalid", "timeout", "launch", "nonzero"])
+def test_version_gate_bad_probe_leaves_existing_config_and_sanitizes_errors(tmp_path, monkeypatch, capsys, problem):
+    generator, config, original, console = _gate_fixture(tmp_path, monkeypatch)
+    console.parent.mkdir(parents=True)
+    console.write_bytes(b"fixture")
+    marker = "untrusted-private-child-output"
+
+    def probe(args, **kwargs):
+        prefix, base = tmp_path / ".venv", tmp_path / "base-python"
+        if problem == "timeout":
+            raise subprocess.TimeoutExpired(args, 10, output=marker, stderr=marker)
+        if problem == "launch":
+            raise OSError(marker)
+        if problem == "nonzero":
+            return _probe_result(args, prefix, base, returncode=1, stderr=marker)
+        if problem == "invalid":
+            return subprocess.CompletedProcess(args, 0, marker, marker)
+        if problem == "outside-venv":
+            prefix = tmp_path / "some-other-venv"
+        if problem == "base-prefix":
+            base = prefix
+        return _probe_result(args, prefix, base, version="3.10" if problem == "mismatch" else "3.13", stderr=marker)
+
+    monkeypatch.setattr(generator.subprocess, "run", probe)
+    assert generator.main() == 1
+    captured = capsys.readouterr()
+    assert not captured.out and marker not in captured.err
+    if problem == "mismatch":
+        assert "uses Python 3.10; required Python 3.13" in captured.err
+    assert config.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("value", ["3", "3.13.0", "03.13", "3.013", "3.13;echo", "3.13\n", "3.x"])
+def test_version_gate_invalid_major_minor_rejected_before_launch(tmp_path, monkeypatch, capsys, value):
+    generator, config, original, _ = _gate_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["make_mcp_config.py", "--out", str(config), "--require-python", value])
+    monkeypatch.setattr(generator.subprocess, "run", lambda *a, **k: pytest.fail("must not launch interpreter"))
+    with pytest.raises(SystemExit) as exc:
+        generator.main()
+    assert exc.value.code == 2
+    assert "MAJOR.MINOR" in capsys.readouterr().err
+    assert config.read_text(encoding="utf-8") == original
