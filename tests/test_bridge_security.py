@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -140,15 +141,22 @@ def test_chrome_broker_control_requires_auth_and_accepts_no_executable_or_args(m
 def test_chrome_broker_rejects_invalid_modes_and_waits_before_spawn(monkeypatch):
     from web_search_neo import chrome_availability
 
-    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    # Simulate the Windows launch policy only. The loopback WebSocket server
+    # must still use the real OS's socket shutdown mechanism.
+    host_platform = sys.platform
+    monkeypatch.setattr(chrome_availability, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.delenv(chrome_availability.FORBID_CURRENT_ENV, raising=False)
     monkeypatch.setattr(chrome_availability, "launch_windows_from_daemon", lambda *a: pytest.fail("invalid launch"))
+    assert sys.platform == host_platform and chrome_availability.sys is not sys
     with _running_daemon() as daemon:
         client = _raw_client(daemon.port, "c5" * 16, pid=333)
         try:
             for mode, wait in (("visible", 2), ([], 2), ("hidden", True), ("hidden", -1), ("hidden", 181)):
                 client.send(json.dumps({"type": "control", "id": "bad", "method": "launch_default_profile",
                                        "window_mode": mode, "wait_seconds": wait}))
-                assert "error" in _next_frame(client, "control_result")
+                rejection = _next_frame(client, "control_result")
+                field = "window_mode" if mode != "hidden" else "wait_seconds"
+                assert rejection["error"].startswith(field)
         finally:
             client.close()
 

@@ -6,6 +6,7 @@ import json
 import logging
 import subprocess
 import sys
+from types import SimpleNamespace
 
 from mcp.shared.memory import create_connected_server_and_client_session
 from mcp.types import CallToolResult
@@ -176,7 +177,7 @@ def test_legacy_companion_health_falls_back_to_read_only_tab_list(monkeypatch, c
 @pytest.mark.parametrize(("mode", "flags"), [("normal", []), ("hidden", ["--no-startup-window"])])
 def test_spawn_uses_chrome_default_profile(monkeypatch, mode, flags):
     calls = []
-    monkeypatch.setattr(chrome_availability.sys, "platform", "linux")
+    monkeypatch.setattr(chrome_availability, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(chrome_availability, "popen_detached", lambda argv, **kwargs: calls.append((argv, kwargs)))
     chrome_availability._spawn("test-chrome", mode)
     assert calls[0][0] == ["test-chrome", *flags]
@@ -191,7 +192,7 @@ def test_windows_profile_launch_never_falls_back_to_direct_spawn(monkeypatch, co
         calls.append((executable, requested_mode))
         raise OSError("Cannot isolate Chrome startup")
 
-    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    monkeypatch.setattr(chrome_availability, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(chrome_availability, "chrome_running", lambda: False)
     monkeypatch.setattr(chrome_availability, "chrome_executable", lambda: "test-chrome")
     monkeypatch.setattr(chrome_availability, "launch_windows", denied)
@@ -217,7 +218,7 @@ def test_breakaway_denial_hands_off_the_shared_lock_before_broker_launch(monkeyp
     held = False
     locks = []
     launched = []
-    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    monkeypatch.setattr(chrome_availability, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(chrome_availability, "chrome_running", lambda: bool(launched))
     monkeypatch.setattr(chrome_availability, "chrome_executable", lambda **kwargs: "installed-chrome" if kwargs else "host-chrome")
 
@@ -259,7 +260,7 @@ def test_broker_rechecks_companion_after_host_lock_is_released(monkeypatch, comp
     from web_search_neo.chrome_launch import ChromeBreakawayDenied
 
     _linked_companion(monkeypatch, companion)
-    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    monkeypatch.setattr(chrome_availability, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(chrome_availability, "chrome_running", lambda: False)
     monkeypatch.setattr(chrome_availability, "chrome_executable", lambda: "host-chrome")
     def denied(*args):
@@ -278,7 +279,7 @@ def test_old_daemon_fails_closed_after_breakaway_denial(monkeypatch, companion):
     from web_search_neo.chrome_launch import ChromeBreakawayDenied
 
     _linked_companion(monkeypatch, companion)
-    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    monkeypatch.setattr(chrome_availability, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(chrome_availability, "chrome_running", lambda: False)
     monkeypatch.setattr(chrome_availability, "chrome_executable", lambda: "host-chrome")
     def denied(*args):
@@ -297,7 +298,7 @@ def test_broker_hidden_exit_offers_visible_choice_without_launching_it(monkeypat
     from web_search_neo.chrome_launch import ChromeBreakawayDenied
 
     _linked_companion(monkeypatch, companion)
-    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    monkeypatch.setattr(chrome_availability, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(chrome_availability, "chrome_running", lambda: False)
     monkeypatch.setattr(chrome_availability, "chrome_executable", lambda: "host-chrome")
     modes = []
@@ -316,7 +317,8 @@ def test_broker_hidden_exit_offers_visible_choice_without_launching_it(monkeypat
 def test_daemon_broker_refuses_nested_job_and_current_profile_forbid(monkeypatch, companion, tmp_path):
     from web_search_neo import chrome_launch
 
-    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    monkeypatch.setattr(chrome_availability, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(chrome_launch, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(chrome_availability, "chrome_running", lambda: False)
     monkeypatch.setattr(chrome_availability, "chrome_executable", lambda **kw: str(tmp_path / "chrome.exe"))
     monkeypatch.setattr(chrome_launch, "_outside_jobs", lambda: False)
@@ -330,10 +332,9 @@ def test_daemon_broker_refuses_nested_job_and_current_profile_forbid(monkeypatch
 
 def test_daemon_broker_never_launches_after_resolution_budget_expires(monkeypatch, companion, tmp_path):
     from contextlib import nullcontext
-    from types import SimpleNamespace
 
     now = [0.0]
-    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    monkeypatch.setattr(chrome_availability, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(chrome_availability, "time", SimpleNamespace(monotonic=lambda: now[0]))
     monkeypatch.setattr(chrome_availability, "exclusive", lambda *a, **kw: nullcontext())
     monkeypatch.setattr(chrome_availability, "chrome_running", lambda: False)
@@ -347,7 +348,7 @@ def test_daemon_broker_never_launches_after_resolution_budget_expires(monkeypatc
 
 
 def test_daemon_broker_rechecks_connection_during_path_resolution(monkeypatch, companion, tmp_path):
-    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    monkeypatch.setattr(chrome_availability, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(chrome_availability, "chrome_running", lambda: False)
     def resolve(**kwargs):
         companion.connected = True
@@ -361,7 +362,7 @@ def test_concurrent_broker_launches_are_serialized_and_rechecked(monkeypatch, co
     from concurrent.futures import ThreadPoolExecutor
     import threading
 
-    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    monkeypatch.setattr(chrome_availability, "sys", SimpleNamespace(platform="win32"))
     connected = threading.Event()
     started = threading.Event()
     second = threading.Event()
