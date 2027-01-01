@@ -1297,6 +1297,36 @@ def test_without_the_alarms_permission_no_wait_outlives_the_idle_worker() -> Non
 
 
 @requires_node
+@pytest.mark.parametrize("peer_reply", [False, True])
+def test_heartbeat_recovers_a_silent_open_socket(peer_reply: bool) -> None:
+    outcome = _node_worker_eval(
+        _WORKER_READY
+        + """
+        await worker.connect();
+        const peer = globalThis.__sockets.at(-1);
+        peer.onopen();
+        await globalThis.__handshake(peer, TOKEN);
+        const later = Date.now() + 120000;
+        Date.now = () => later;
+        if (PEER_REPLY) peer.onmessage({data: JSON.stringify({type: "pong"})});
+
+        globalThis.__fire("alarm", {name: "bridge-heartbeat"});
+        if (!PEER_REPLY) {
+          await globalThis.__waitFor(() => globalThis.__sockets.length === 2, "automatic reconnect");
+          const replacement = globalThis.__sockets.at(-1);
+          replacement.onopen();
+          await globalThis.__handshake(replacement, TOKEN);
+        }
+        const state = await globalThis.__message({type: "companion.status"});
+        return {closed: peer.readyState === WebSocket.CLOSED, connected: state.connected,
+          sockets: globalThis.__sockets.length};
+        """,
+        prelude=f"const PEER_REPLY = {json.dumps(peer_reply)};",
+    )
+    assert outcome == {"closed": not peer_reply, "connected": True, "sockets": 1 if peer_reply else 2}
+
+
+@requires_node
 def test_a_restarted_worker_resumes_the_stored_wait_instead_of_attempting_at_once() -> None:
     """Any event that wakes an evicted worker would otherwise spend an attempt."""
     outcome = _node_worker_eval(

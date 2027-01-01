@@ -133,6 +133,7 @@ const BACKOFF_STREAK_LIMIT = 32;
 // is minted once per browser run and rides along in every hello.
 const RUN_KEY = "browser_run";
 const KEEPALIVE_MS = 20000;
+const BRIDGE_SILENCE_MS = 3 * KEEPALIVE_MS;
 const DEBUGGER_VERSION = "1.3";
 const STATE_KEY = "bridge_state";
 const BODY_LIMIT = 512 * 1024;
@@ -151,6 +152,7 @@ let verified = false;
 let connecting = false;
 let reconnectTimer = null;
 let keepaliveTimer = null;
+let lastBridgeMessageAt = 0;
 let lastAttemptAt = 0;
 let backoff = {transport: 0, auth: 0, nextAttemptAt: 0};
 // Why the last attempt failed, as one safe word the popup can show: "transport"
@@ -1249,13 +1251,14 @@ function stopHeartbeat() {
   Promise.resolve(chrome.alarms.clear(HEARTBEAT_ALARM)).catch(() => {});
 }
 
-// A live socket needs nothing from us: the keepalive already proves it while the
-// worker is awake. This only matters when there is no socket and no pending
-// attempt, which is precisely the state that used to wait for a click. The
-// streak is cleared first so recovery costs one attempt, not another full cap.
+// Chrome can keep a stale socket open without delivering a close event.
 function heartbeat() {
   ensureHeartbeat();
-  if (!enabled || socket || connecting) return;
+  if (!enabled || connecting) return;
+  if (socket) {
+    if (Date.now() - lastBridgeMessageAt >= BRIDGE_SILENCE_MS) reconnectNow();
+    return;
+  }
   if (backoff.nextAttemptAt > Date.now()) return;
   resetBackoff();
   startConnect();
@@ -1466,6 +1469,7 @@ export async function connect() {
   socket = new WebSocket(bridgeUrl());
   connecting = false;
   const active = socket;
+  lastBridgeMessageAt = Date.now();
   socket.onopen = () => {
     handshakeStarted = true;
     active.send(JSON.stringify({
@@ -1491,7 +1495,7 @@ export async function connect() {
       console.warn("bridge: dropped a frame that is not JSON", error);
       return;
     }
-    if (!message) return;
+    if (!message || active !== socket) return;
     if (!verified) {
       advanceHandshake(active, message, handshake, {
         token,
@@ -1501,6 +1505,7 @@ export async function connect() {
       });
       return;
     }
+    lastBridgeMessageAt = Date.now();
     if (message.type !== "command") return void nodeRelay.deliver(message);
     const {id, method} = message;
     if (typeof id !== "string" && typeof id !== "number") return;
@@ -1535,8 +1540,7 @@ function completeHandshake(connection) {
   if (connection !== socket || connection.readyState !== WebSocket.OPEN) return;
   verified = true;
   lastFailure = null;
-  // A verified peer proves the wait is over, so the next outage starts counting
-  // from the floor again rather than from wherever the last one left off.
+  lastBridgeMessageAt = Date.now();
   clearReconnect();
   resetBackoff();
   setBadge(true);
@@ -1606,14 +1610,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   });
   return true;
 });
-// The alarm carries no urgency of its own; it exists to bring the worker back
-// for a wait that outlasts it, so it lands on the ordinary attempt path.
 if (alarmsAvailable) {
   chrome.alarms.onAlarm.addListener(alarm => {
     if (alarm.name === RECONNECT_ALARM && enabled) startConnect();
-    // The heartbeat has to survive an evicted worker, so it re-reads the switch
-    // instead of trusting the module-scope copy this fresh worker has not filled
-    // in yet.
+    // An alarm can wake a new worker, so read the saved switch first.
     if (alarm.name === HEARTBEAT_ALARM) loadEnabled().then(heartbeat);
   });
 }
