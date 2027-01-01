@@ -455,6 +455,38 @@ def _attached_client(daemon: BridgeDaemon, **kwargs):
         client.shutdown()
 
 
+def test_default_profile_broker_uses_existing_daemon_without_starting(monkeypatch) -> None:
+    from web_search_neo import chrome_availability
+
+    calls = []
+
+    def broker(mode, wait_seconds, connected):
+        calls.append((mode, wait_seconds, connected()))
+        return True
+
+    monkeypatch.setattr(chrome_availability, "broker_default_profile", broker)
+    with _running_daemon() as daemon, _attached_client(daemon) as client:
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not client.status(0.0)["daemon"]["linked"]:
+            time.sleep(0.01)
+        assert client.status(0.0)["daemon"]["linked"]
+        monkeypatch.setattr(client, "start", lambda: pytest.fail("broker must not start the daemon"))
+
+        assert client.launch_default_profile("hidden", 1.0) is True
+        assert calls == [("hidden", 1.0, False)]
+        monkeypatch.setattr(chrome_bridge, "current_profile_forbidden", lambda: True)
+        with pytest.raises(ChromeBridgeError, match="WSN_FORBID_CURRENT_PROFILE"):
+            client.launch_default_profile("hidden", 1.0)
+        assert len(calls) == 1
+
+
+def test_default_profile_broker_without_link_never_starts_daemon(monkeypatch) -> None:
+    client = ChromeBridge(port=_free_port(), token=TEST_TOKEN, spawn=False)
+    monkeypatch.setattr(client, "start", lambda: pytest.fail("broker must not start the daemon"))
+    with pytest.raises(ChromeBridgeError, match="No bridge daemon is linked"):
+        client.launch_default_profile("hidden", 1.0)
+
+
 class _FakeCompanion:
     """The extension's half of the protocol, driven by a test instead of Chrome."""
 

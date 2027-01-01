@@ -9,10 +9,10 @@ import shutil
 import subprocess
 import sys
 import time
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from web_search_neo.bridge_auth import token_path
-from web_search_neo.chrome_launch import launch_windows
+from web_search_neo.chrome_launch import ChromeBreakawayDenied, launch_windows, launch_windows_from_daemon
 from web_search_neo.process_probe import popen_detached
 from web_search_neo.sessions.file_lock import exclusive
 from web_search_neo.sessions.process_tree import windows_table
@@ -99,7 +99,7 @@ def companion_health(bridge: Any, status: dict[str, Any], probe_timeout: float =
     return {"state": "ready", "message": message, "normal_windows": window_count}
 
 
-def chrome_executable() -> str | None:
+def chrome_executable(*, installed_only: bool = False) -> str | None:
     if sys.platform == "win32":
         import winreg
 
@@ -115,7 +115,8 @@ def chrome_executable() -> str | None:
             Path(os.environ[var]) / "Google/Chrome/Application/chrome.exe"
             for var in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)") if os.environ.get(var)
         ]
-        return next((str(path) for path in candidates if path.is_file()), None) or shutil.which("chrome.exe")
+        installed = next((str(path) for path in candidates if path.is_file()), None)
+        return installed if installed_only else installed or shutil.which("chrome.exe")
     if sys.platform == "darwin":
         app = "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
         return next((str(path) for path in (Path("/") / app, Path.home() / app) if path.is_file()), None)
@@ -166,6 +167,44 @@ def _start_default_profile(window_mode: WindowMode) -> None:
     _spawn(executable, window_mode)
 
 
+def _can_start(window_mode: WindowMode) -> bool:
+    return chrome_running() is False or (window_mode in {"hidden", "minimized"} and _only_headless_windows())
+
+
+def broker_default_profile(window_mode: WindowMode, wait_seconds: float, connected: Callable[[], bool]) -> bool:
+    """Run only inside the authenticated Windows daemon, using the host's launch lock.
+
+    The helper checks this process is outside every job before spawning. The
+    daemon resolves the installed browser; the request cannot supply an executable
+    or arguments. Hold the lock until the companion connects or the budget expires.
+    """
+    if current_profile_forbidden():
+        raise ValueError(f"{FORBID_CURRENT_ENV} disables launching the user's Chrome.")
+    if sys.platform != "win32":
+        raise ValueError("Brokered Chrome startup is available only on Windows.")
+    if not isinstance(window_mode, str) or window_mode not in {"normal", "minimized", "hidden"}:
+        raise ValueError("window_mode must be normal, minimized or hidden")
+    if type(wait_seconds) not in (int, float) or not 0 < wait_seconds <= 180:
+        raise ValueError("wait_seconds must be positive and at most 180")
+    deadline = time.monotonic() + wait_seconds
+    with exclusive(token_path().with_name("chrome-launch"), timeout=wait_seconds):
+        if connected() or not _can_start(window_mode):
+            return False
+        executable = chrome_executable(installed_only=True)
+        if executable is None:
+            raise FileNotFoundError("Installed Google Chrome executable was not found.")
+        # Resolution and process probes can take seconds. Recheck after the
+        # handoff and refuse to start on an expired request or a new companion.
+        if connected() or not _can_start(window_mode) or connected():
+            return False
+        if deadline <= time.monotonic():
+            raise TimeoutError("Chrome startup budget expired before launching")
+        launch_windows_from_daemon(executable, window_mode)
+        while not connected() and (remaining := deadline - time.monotonic()) > 0:
+            time.sleep(min(0.25, remaining))
+        return True
+
+
 def ensure_browser(bridge: Any, window_mode: WindowMode, wait_seconds: float) -> dict[str, Any]:
     if current_profile_forbidden():
         raise ValueError(f"{FORBID_CURRENT_ENV} disables launching the user's Chrome.")
@@ -182,13 +221,27 @@ def ensure_browser(bridge: Any, window_mode: WindowMode, wait_seconds: float) ->
         try:
             with exclusive(token_path().with_name("chrome-launch"), timeout=max(0.0, deadline - time.monotonic())):
                 status = bridge.status(0)
-                if not status.get("connected") and (
-                    chrome_running() is False or (window_mode in {"hidden", "minimized"} and _only_headless_windows())
-                ):
+                if not status.get("connected") and _can_start(window_mode):
                     _start_default_profile(window_mode)
                     launched = True
                     # Serialize startup until Chrome connects or the connection budget ends.
                     status = bridge.status(max(0.0, deadline - time.monotonic()))
+        except ChromeBreakawayDenied as exc:
+            # The isolated helper was refused before it could spawn Chrome. The
+            # shared file lock is now released, so an existing daemon can recheck
+            # and serialize the same startup without a cross-process deadlock.
+            remaining = deadline - time.monotonic()
+            try:
+                if remaining <= 0 or not status.get("daemon", {}).get("linked"):
+                    raise exc
+                launched = bridge.launch_default_profile(window_mode, remaining)
+                status = bridge.status(0)
+                if launched and not status.get("connected"):
+                    status = bridge.status(max(0.0, deadline - time.monotonic()))
+            except (OSError, RuntimeError, TimeoutError, ValueError, AttributeError) as broker_error:
+                return _launch_error("chrome_launch_failed",
+                                     f"Chrome could not start ({exc}; bridge broker: {broker_error}). "
+                                     f"Open Chrome manually, then run {SETUP}.", port)
         except TimeoutError:
             status = bridge.status(0)
             if not status.get("connected"):
@@ -212,6 +265,8 @@ def ensure_browser(bridge: Any, window_mode: WindowMode, wait_seconds: float) ->
             'Chrome exited before the companion connected. Run {"action":"launch_chrome","window_mode":"normal"}.'
             if window_mode == "hidden" else f"Chrome exited before connecting. Open Chrome manually, then run {SETUP}."
         )}
+        if window_mode == "hidden":
+            health["choices"] = [CLOSED_CHOICES[1], CLOSED_CHOICES[3]]
     success = health["state"] == "ready"
     return {**health, "success": success, "launched": launched,
             "window_mode": window_mode if launched else None, "port": port,

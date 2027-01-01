@@ -203,6 +203,188 @@ def test_windows_profile_launch_never_falls_back_to_direct_spawn(monkeypatch, co
     assert "Open Chrome manually" in result["error"] and "setup_current_chrome" in result["error"]
 
 
+def _linked_companion(monkeypatch, companion):
+    original = companion.status
+    monkeypatch.setattr(companion, "status", lambda seconds: {**original(seconds), "daemon": {"linked": True}})
+
+
+def test_breakaway_denial_hands_off_the_shared_lock_before_broker_launch(monkeypatch, companion):
+    from contextlib import contextmanager
+    from web_search_neo.chrome_launch import ChromeBreakawayDenied
+    from pathlib import Path
+
+    _linked_companion(monkeypatch, companion)
+    held = False
+    locks = []
+    launched = []
+    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    monkeypatch.setattr(chrome_availability, "chrome_running", lambda: bool(launched))
+    monkeypatch.setattr(chrome_availability, "chrome_executable", lambda **kwargs: "installed-chrome" if kwargs else "host-chrome")
+
+    @contextmanager
+    def exclusive(path, timeout):
+        nonlocal held
+        assert not held, "a daemon must acquire the lock only after the host releases it"
+        held = True
+        locks.append(Path(path))
+        try:
+            yield
+        finally:
+            held = False
+
+    def denied(executable, mode):
+        assert held and executable == "host-chrome"
+        raise ChromeBreakawayDenied("access denied before helper started")
+
+    def launch(executable, mode):
+        assert held and executable == "installed-chrome"
+        launched.append((executable, mode))
+        companion.connected = True
+        companion.windows = 0
+
+    def broker(mode, seconds):
+        assert not held
+        return chrome_availability.broker_default_profile(mode, seconds, lambda: companion.connected)
+
+    monkeypatch.setattr(chrome_availability, "exclusive", exclusive)
+    monkeypatch.setattr(chrome_availability, "launch_windows", denied)
+    monkeypatch.setattr(chrome_availability, "launch_windows_from_daemon", launch)
+    monkeypatch.setattr(companion, "launch_default_profile", broker, raising=False)
+    result = chrome_availability.ensure_browser(companion, "hidden", 2)
+    assert result["success"] and result["launched"] and result["normal_windows"] == 0
+    assert locks == [locks[0], locks[0]] and launched == [("installed-chrome", "hidden")]
+
+
+def test_broker_rechecks_companion_after_host_lock_is_released(monkeypatch, companion):
+    from web_search_neo.chrome_launch import ChromeBreakawayDenied
+
+    _linked_companion(monkeypatch, companion)
+    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    monkeypatch.setattr(chrome_availability, "chrome_running", lambda: False)
+    monkeypatch.setattr(chrome_availability, "chrome_executable", lambda: "host-chrome")
+    def denied(*args):
+        raise ChromeBreakawayDenied("access denied")
+    def broker(mode, seconds):
+        companion.connected = True  # another agent's launch completed during the handoff
+        return chrome_availability.broker_default_profile(mode, seconds, lambda: companion.connected)
+    monkeypatch.setattr(chrome_availability, "launch_windows", denied)
+    monkeypatch.setattr(chrome_availability, "launch_windows_from_daemon", lambda *a: pytest.fail("duplicate launch"))
+    monkeypatch.setattr(companion, "launch_default_profile", broker, raising=False)
+    result = chrome_availability.ensure_browser(companion, "hidden", 2)
+    assert result["success"] and not result["launched"]
+
+
+def test_old_daemon_fails_closed_after_breakaway_denial(monkeypatch, companion):
+    from web_search_neo.chrome_launch import ChromeBreakawayDenied
+
+    _linked_companion(monkeypatch, companion)
+    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    monkeypatch.setattr(chrome_availability, "chrome_running", lambda: False)
+    monkeypatch.setattr(chrome_availability, "chrome_executable", lambda: "host-chrome")
+    def denied(*args):
+        raise ChromeBreakawayDenied("access denied")
+    def broker(*args):
+        raise RuntimeError("Unknown bridge control method 'launch_default_profile'")
+    monkeypatch.setattr(chrome_availability, "launch_windows", denied)
+    monkeypatch.setattr(chrome_availability, "launch_windows_from_daemon", lambda *a: pytest.fail("unsafe fallback"))
+    monkeypatch.setattr(companion, "launch_default_profile", broker, raising=False)
+    result = chrome_availability.ensure_browser(companion, "normal", 2)
+    assert result["state"] == "chrome_launch_failed" and not result["launched"]
+    assert "Open Chrome manually" in result["message"] and "setup_current_chrome" in result["message"]
+
+
+def test_broker_hidden_exit_offers_visible_choice_without_launching_it(monkeypatch, companion):
+    from web_search_neo.chrome_launch import ChromeBreakawayDenied
+
+    _linked_companion(monkeypatch, companion)
+    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    monkeypatch.setattr(chrome_availability, "chrome_running", lambda: False)
+    monkeypatch.setattr(chrome_availability, "chrome_executable", lambda: "host-chrome")
+    modes = []
+    def denied(*args):
+        raise ChromeBreakawayDenied("access denied")
+    def broker(mode, seconds):
+        modes.append(mode)
+        return True  # launched, but Chrome exited before connecting
+    monkeypatch.setattr(chrome_availability, "launch_windows", denied)
+    monkeypatch.setattr(companion, "launch_default_profile", broker, raising=False)
+    result = chrome_availability.ensure_browser(companion, "hidden", 2)
+    assert result["state"] == "chrome_exited" and result["launched"] and not result["success"]
+    assert modes == ["hidden"] and any(choice.get("window_mode") == "normal" for choice in result["choices"])
+
+
+def test_daemon_broker_refuses_nested_job_and_current_profile_forbid(monkeypatch, companion, tmp_path):
+    from web_search_neo import chrome_launch
+
+    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    monkeypatch.setattr(chrome_availability, "chrome_running", lambda: False)
+    monkeypatch.setattr(chrome_availability, "chrome_executable", lambda **kw: str(tmp_path / "chrome.exe"))
+    monkeypatch.setattr(chrome_launch, "_outside_jobs", lambda: False)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("launched from a Windows job"))
+    with pytest.raises(OSError, match="outside all Windows jobs"):
+        chrome_availability.broker_default_profile("hidden", 1, lambda: False)
+    monkeypatch.setenv("WSN_FORBID_CURRENT_PROFILE", "1")
+    with pytest.raises(ValueError, match="WSN_FORBID_CURRENT_PROFILE"):
+        chrome_availability.broker_default_profile("normal", 1, lambda: False)
+
+
+def test_daemon_broker_never_launches_after_resolution_budget_expires(monkeypatch, companion, tmp_path):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    now = [0.0]
+    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    monkeypatch.setattr(chrome_availability, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(chrome_availability, "exclusive", lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(chrome_availability, "chrome_running", lambda: False)
+    def resolve(**kwargs):
+        now[0] += 2
+        return str(tmp_path / "chrome.exe")
+    monkeypatch.setattr(chrome_availability, "chrome_executable", resolve)
+    monkeypatch.setattr(chrome_availability, "launch_windows_from_daemon", lambda *a: pytest.fail("expired launch"))
+    with pytest.raises(TimeoutError, match="budget expired"):
+        chrome_availability.broker_default_profile("hidden", 1, lambda: False)
+
+
+def test_daemon_broker_rechecks_connection_during_path_resolution(monkeypatch, companion, tmp_path):
+    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    monkeypatch.setattr(chrome_availability, "chrome_running", lambda: False)
+    def resolve(**kwargs):
+        companion.connected = True
+        return str(tmp_path / "chrome.exe")
+    monkeypatch.setattr(chrome_availability, "chrome_executable", resolve)
+    monkeypatch.setattr(chrome_availability, "launch_windows_from_daemon", lambda *a: pytest.fail("duplicate launch"))
+    assert chrome_availability.broker_default_profile("hidden", 1, lambda: companion.connected) is False
+
+
+def test_concurrent_broker_launches_are_serialized_and_rechecked(monkeypatch, companion, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    connected = threading.Event()
+    started = threading.Event()
+    second = threading.Event()
+    calls = []
+    monkeypatch.setattr(chrome_availability, "chrome_running", lambda: bool(calls))
+    monkeypatch.setattr(chrome_availability, "chrome_executable", lambda **kw: str(tmp_path / "chrome.exe"))
+    def launch(executable, mode):
+        calls.append(mode)
+        started.set()
+        assert second.wait(1)
+        connected.set()
+    monkeypatch.setattr(chrome_availability, "launch_windows_from_daemon", launch)
+    def competing():
+        second.set()
+        return chrome_availability.broker_default_profile("hidden", 2, connected.is_set)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(chrome_availability.broker_default_profile, "hidden", 2, connected.is_set)
+        assert started.wait(1)
+        other = pool.submit(competing)
+        assert first.result(timeout=3) is True and other.result(timeout=3) is False
+    assert calls == ["hidden"]
+
+
 def test_launch_respects_current_profile_guard(monkeypatch, companion):
     monkeypatch.setenv("WSN_FORBID_CURRENT_PROFILE", "1")
     with pytest.raises(ValueError, match="WSN_FORBID_CURRENT_PROFILE"):

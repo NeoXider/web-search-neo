@@ -29,14 +29,34 @@ def test_probe_requires_explicit_nonmembership_in_any_job(monkeypatch, ok, membe
     assert chrome_launch._outside_jobs() is safe
 
 
-@pytest.mark.parametrize("error", [PermissionError("access denied"), subprocess.TimeoutExpired("helper", 10)])
-def test_helper_failure_never_retries_without_breakaway(monkeypatch, tmp_path, error):
-    run = Mock(side_effect=error)
-    monkeypatch.setattr(subprocess, "run", run)
-    with pytest.raises(OSError, match="isolate"):
+def _access_denied():
+    error = PermissionError("access denied")
+    error.winerror = 5
+    return error
+
+
+def test_only_creation_access_denied_offers_daemon_broker(monkeypatch, tmp_path):
+    popen = Mock(side_effect=_access_denied())
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    with pytest.raises(chrome_launch.ChromeBreakawayDenied, match="isolate"):
         chrome_launch.launch_windows(str(tmp_path / "chrome.exe"), "normal")
-    run.assert_called_once()
-    assert run.call_args.kwargs["creationflags"] == 0x09000000
+    popen.assert_called_once()
+    assert popen.call_args.kwargs["creationflags"] == 0x09000000
+
+
+@pytest.mark.parametrize("error", [_access_denied(), subprocess.TimeoutExpired("helper", 10)])
+def test_helper_wait_failure_never_offers_broker_or_retries(monkeypatch, tmp_path, error):
+    process = Mock()
+    process.wait.side_effect = [error, 1] if isinstance(error, subprocess.TimeoutExpired) else error
+    popen = Mock(return_value=process)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    with pytest.raises(OSError, match="isolate") as caught:
+        chrome_launch.launch_windows(str(tmp_path / "chrome.exe"), "normal")
+    assert not isinstance(caught.value, chrome_launch.ChromeBreakawayDenied)
+    popen.assert_called_once()
+    assert popen.call_args.kwargs["creationflags"] == 0x09000000
+    if isinstance(error, subprocess.TimeoutExpired):
+        process.kill.assert_called_once()
 
 
 @pytest.mark.parametrize("status", [0, 20, 21, 100])
@@ -45,8 +65,10 @@ def test_launcher_waits_for_isolated_base_python_without_inheriting_stdio(monkey
     executable = str(tmp_path / "Google Chrome" / "chrome.exe")
     monkeypatch.setattr(sys, "_base_executable", base, raising=False)
     monkeypatch.setenv("__PYVENV_LAUNCHER__", "venv-redirector.exe")
-    run = Mock(return_value=SimpleNamespace(returncode=status))
-    monkeypatch.setattr(subprocess, "run", run)
+    process = Mock()
+    process.wait.return_value = status
+    run = Mock(return_value=process)
+    monkeypatch.setattr(subprocess, "Popen", run)
     if status:
         with pytest.raises(OSError):
             chrome_launch.launch_windows(executable, "hidden")
@@ -56,7 +78,8 @@ def test_launcher_waits_for_isolated_base_python_without_inheriting_stdio(monkey
     assert run.call_args.args[0] == [base, "-I", "-S", str(Path(chrome_launch.__file__).resolve()), executable, "hidden"]
     options = run.call_args.kwargs
     assert options["creationflags"] == 0x09000000 and options["close_fds"]
-    assert options["timeout"] == 10 and "__PYVENV_LAUNCHER__" not in options["env"]
+    process.wait.assert_called_once_with(timeout=10)
+    assert "__PYVENV_LAUNCHER__" not in options["env"]
     assert all(options[key] == subprocess.DEVNULL for key in ("stdin", "stdout", "stderr"))
 
 

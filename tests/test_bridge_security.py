@@ -63,8 +63,8 @@ def test_disconnect_before_bridge_hello_logs_at_info(caplog) -> None:
     ]
 
 
-def _raw_client(port: int, nonce: str, pid: int, name: str | None = None):
-    websocket = connect(f"ws://127.0.0.1:{port}")
+def _raw_client(port: int, nonce: str, pid: int, name: str | None = None, *, origin: str | None = None):
+    websocket = connect(f"ws://127.0.0.1:{port}", origin=origin)
     websocket.send(
         json.dumps(
             {
@@ -95,6 +95,62 @@ def _command(websocket, request_id: str, method: str, params: dict) -> None:
     websocket.send(
         json.dumps({"type": "command", "id": request_id, "method": method, "params": params})
     )
+
+
+def test_chrome_broker_control_requires_auth_and_accepts_no_executable_or_args(monkeypatch):
+    from web_search_neo import chrome_availability
+
+    calls = []
+    def broker(mode, seconds, connected):
+        calls.append((mode, seconds))
+        return True
+    monkeypatch.setattr(chrome_availability, "broker_default_profile", broker)
+    with _running_daemon() as daemon:
+        # A control frame before the authenticated hello is never dispatched.
+        with connect(f"ws://127.0.0.1:{daemon.port}") as raw:
+            raw.send(json.dumps({"type": "control", "id": "launch", "method": "launch_default_profile",
+                                 "window_mode": "hidden", "wait_seconds": 2}))
+            with pytest.raises(ConnectionClosed):
+                raw.recv(timeout=3)
+        assert not calls
+        client = _raw_client(daemon.port, "c4" * 16, pid=222)
+        try:
+            answer = _control(client, "launch_default_profile", window_mode="hidden", wait_seconds=2)
+            assert answer == {"launched": True} and calls == [("hidden", 2)]
+            for unexpected in ({"executable": "evil.exe"}, {"args": ["--user-data-dir=other"]}):
+                client.send(json.dumps({"type": "control", "id": "bad", "method": "launch_default_profile",
+                                       "window_mode": "hidden", "wait_seconds": 2, **unexpected}))
+                answer = _next_frame(client, "control_result")
+                assert "Invalid Chrome startup control fields" in answer["error"]
+            assert calls == [("hidden", 2)]
+        finally:
+            client.close()
+        # The extension protocol shares the token, but its browser Origin may
+        # never broker process launch even if it claims the client role.
+        browser = _raw_client(daemon.port, "c6" * 16, pid=444, origin=bridge_daemon.EXTENSION_ORIGIN)
+        try:
+            browser.send(json.dumps({"type": "control", "id": "origin", "method": "launch_default_profile",
+                                     "window_mode": "hidden", "wait_seconds": 2}))
+            assert "non-browser client" in _next_frame(browser, "control_result")["error"]
+            assert calls == [("hidden", 2)]
+        finally:
+            browser.close()
+
+
+def test_chrome_broker_rejects_invalid_modes_and_waits_before_spawn(monkeypatch):
+    from web_search_neo import chrome_availability
+
+    monkeypatch.setattr(chrome_availability.sys, "platform", "win32")
+    monkeypatch.setattr(chrome_availability, "launch_windows_from_daemon", lambda *a: pytest.fail("invalid launch"))
+    with _running_daemon() as daemon:
+        client = _raw_client(daemon.port, "c5" * 16, pid=333)
+        try:
+            for mode, wait in (("visible", 2), ([], 2), ("hidden", True), ("hidden", -1), ("hidden", 181)):
+                client.send(json.dumps({"type": "control", "id": "bad", "method": "launch_default_profile",
+                                       "window_mode": mode, "wait_seconds": wait}))
+                assert "error" in _next_frame(client, "control_result")
+        finally:
+            client.close()
 
 
 def test_a_command_on_another_agents_tab_is_refused_with_the_owner_named() -> None:

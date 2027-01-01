@@ -331,10 +331,16 @@ On Windows, `launch_chrome` and `open` with `auto_launch:true` start the
 default profile through a short-lived helper. The helper must be outside
 every Windows job before it starts Chrome. It exits before the server
 reports that Chrome launched, so the browser has no live parent linking
-it to the MCP process tree. If Windows refuses job separation or the
-membership check fails, the server reports `chrome_launch_failed`.
-Start Chrome manually from the Start menu and run `setup_current_chrome`.
-These checks apply to startup only. An already running Chrome stays open.
+it to the MCP process tree. If Windows denies creation of the detached
+helper, the server can ask the existing authenticated bridge daemon to start
+the installed Chrome itself. The daemon must also be outside every Windows job
+and no eligible Chrome process or companion may be running. This requires a
+daemon version that supports the launch request; otherwise, or if job membership
+cannot be established, the server reports `chrome_launch_failed`. Start Chrome
+manually from the Start menu and run `setup_current_chrome`.
+Hidden Chrome can terminate without a background client. If it does,
+`chrome_exited` offers an explicit visible launch or a temporary profile.
+The existing browser is always reused and no visible launch is automatic.
 
 ### Dynamic companion widget
 

@@ -31,7 +31,7 @@ from web_search_neo import bridge_auth
 from web_search_neo import bridge_daemon
 from web_search_neo import bridge_handshake, frozen_tabs
 from web_search_neo.bridge_attach import AttachWait, attach_debugger
-from web_search_neo.chrome_availability import chrome_running, unavailable
+from web_search_neo.chrome_availability import chrome_running, current_profile_forbidden, unavailable
 from web_search_neo.bridge_patience import Patience, patient
 from web_search_neo.cdp import element_handles
 from web_search_neo.bridge_daemon import (
@@ -1128,10 +1128,11 @@ class ChromeBridge:
         }
 
     def _control(
-        self, method: str, fields: dict[str, Any] | None = None, timeout: float = 5.0
+        self, method: str, fields: dict[str, Any] | None = None, timeout: float = 5.0, *, start: bool = True
     ) -> Any:
         """Ask the daemon something about itself, rather than asking the browser."""
-        self.start()
+        if start:
+            self.start()
         with self._state_lock:
             connection = self._daemon
             if connection is None:
@@ -1160,6 +1161,16 @@ class ChromeBridge:
         finally:
             with self._state_lock:
                 self._pending.pop(request_id, None)
+
+    def launch_default_profile(self, window_mode: str, wait_seconds: float) -> bool:
+        """Broker a refused Windows startup through the existing authenticated daemon."""
+        if current_profile_forbidden():
+            raise ChromeBridgeError("WSN_FORBID_CURRENT_PROFILE disables launching the user's Chrome")
+        result = self._control("launch_default_profile", {"window_mode": window_mode, "wait_seconds": wait_seconds},
+                               timeout=wait_seconds + 2, start=False)
+        if not isinstance(result, dict) or type(result.get("launched")) is not bool:
+            raise ChromeBridgeError("Invalid bridge daemon Chrome startup answer")
+        return result["launched"]
 
     def claim_tab(self, tab_id: int, timeout: float = 5.0) -> dict[str, Any]:
         """Ask the daemon for exclusive use of one Chrome tab.

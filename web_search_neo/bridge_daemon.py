@@ -1055,6 +1055,24 @@ class BridgeDaemon:
                 {"type": "control_result", "id": message.get("id"), "result": self.status()}
             )
             return
+        if method == "launch_default_profile":
+            # This control path is available only after the local client handshake.
+            # Never accept executable paths or flags, even from an authenticated peer.
+            response = {"type": "control_result", "id": message.get("id")}
+            try:
+                if set(message) != {"type", "id", "method", "window_mode", "wait_seconds"}:
+                    raise ValueError("Invalid Chrome startup control fields")
+                headers = getattr(getattr(client.connection, "request", None), "headers", None)
+                if headers is None or "Origin" in headers:
+                    raise ValueError("Chrome startup requires an authenticated local non-browser client")
+                from web_search_neo.chrome_availability import broker_default_profile
+                launched = broker_default_profile(message["window_mode"], message["wait_seconds"],
+                                                  lambda: self.status()["connected"])
+                response["result"] = {"launched": launched}
+            except (OSError, ValueError, TimeoutError) as exc:
+                response["error"] = str(exc)
+            client.send_quietly(response)
+            return
         if method == "claim_tab":
             client.send_quietly(
                 {

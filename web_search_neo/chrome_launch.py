@@ -20,6 +20,10 @@ _START_FAILED = 21
 _NULL_IO = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
 
 
+class ChromeBreakawayDenied(OSError):
+    """Windows refused the isolated helper before any browser could start."""
+
+
 def _outside_jobs() -> bool:
     """A null job handle asks about *any* job, including enclosing jobs."""
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -65,15 +69,36 @@ def launch_windows(executable: str, mode: str) -> None:
     env.pop("__PYVENV_LAUNCHER__", None)
     command = [python, "-I", "-S", str(Path(__file__).resolve()), str(Path(executable).absolute()), mode]
     try:
-        result = subprocess.run(command, env=env, creationflags=_NO_WINDOW | _BREAKAWAY,
-                                timeout=10, **_NULL_IO)
-    except (OSError, subprocess.SubprocessError) as exc:
-        # In particular, never retry without BREAKAWAY after access denied.
+        process = subprocess.Popen(command, env=env, creationflags=_NO_WINDOW | _BREAKAWAY, **_NULL_IO)
+    except OSError as exc:
+        # Only a refusal at process creation can be brokered. An error while
+        # waiting could follow a browser launch and must never retry startup.
+        error = ChromeBreakawayDenied if getattr(exc, "winerror", None) == 5 else OSError
+        raise error(f"Could not isolate Chrome startup from the MCP host ({exc})") from exc
+    try:
+        returncode = process.wait(timeout=10)
+    except subprocess.TimeoutExpired as exc:
+        try:
+            process.kill()
+            process.wait(timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
         raise OSError(f"Could not isolate Chrome startup from the MCP host ({exc})") from exc
-    if result.returncode == _JOB_UNSAFE:
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise OSError(f"Could not isolate Chrome startup from the MCP host ({exc})") from exc
+    _check_exit(returncode)
+
+
+def launch_windows_from_daemon(executable: str, mode: str) -> None:
+    """Reuse the helper's job membership and process checks in the independent daemon."""
+    _check_exit(_helper(executable, mode))
+
+
+def _check_exit(returncode: int) -> None:
+    if returncode == _JOB_UNSAFE:
         raise OSError("Could not verify that Chrome startup is outside all Windows jobs")
-    if result.returncode:
-        raise OSError(f"Independent Chrome launcher failed with exit code {result.returncode}")
+    if returncode:
+        raise OSError(f"Independent Chrome launcher failed with exit code {returncode}")
 
 
 if __name__ == "__main__":
