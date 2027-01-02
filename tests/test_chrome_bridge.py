@@ -252,6 +252,67 @@ def _node_worker_eval(body: str, prelude: str = ""):
     return json.loads(completed.stdout)
 
 
+@requires_node
+def test_bounded_navigation_waits_for_new_document_and_respects_strict_default():
+    module = (EXTENSION_DIR / "tab-groups.js").as_uri()
+    outcome = _node_eval(
+        "const {navigateTab} = await import(" + json.dumps(module) + ");\n" + """
+        globalThis.chrome = {tabs: {}, tabGroups: {query: async () => []}};
+        const base = "https://example.test/";
+        const listener = new Set();
+        let elapsed, updated, notification, mode;
+        Date.now = () => elapsed;
+        setTimeout = (fn, ms) => { elapsed += ms; fn(); };
+        chrome.tabs.onUpdated = {
+          addListener: fn => listener.add(fn),
+          removeListener: fn => listener.delete(fn),
+        };
+        chrome.tabs.update = async () => { updated = true; };
+        chrome.tabs.get = async id => {
+          if (!updated) return {id, url: base + "page", status: "complete"};
+          if (mode === "reload") {
+            if (!notification && elapsed >= 300) {
+              for (const fn of listener) {
+                fn(id, {status: "loading"});
+                fn(id, {status: "complete"});
+              }
+              notification = true;
+            }
+            return {id, url: base + "page", status: "complete"};
+          }
+          if (elapsed < 200) {
+            const status = mode === "legacy" ? "loading" : "complete";
+            return {id, url: base + "page", status, pendingUrl: base + "requested"};
+          }
+          return {id, url: base + "redirect", status: elapsed < 2000 ? "loading" : "complete"};
+        };
+        const run = async (scenario, address, budget, wait) => {
+          elapsed = 0;
+          updated = notification = false;
+          mode = scenario;
+          const tab = await navigateTab(7, base + address, budget, wait);
+          return {elapsed, committed: tab.navigation_committed, url: tab.url,
+                  status: tab.status, listeners: listener.size};
+        };
+        return {
+          eager: await run("redirect", "requested", 500, "interactive"),
+          strict: await run("redirect", "requested", 500, "complete"),
+          prior: await run("reload", "page", 250, "interactive"),
+          reload: await run("reload", "page", 500, "interactive"),
+          legacy: await run("legacy", "requested"),
+        };
+        """
+    )
+    assert outcome["eager"] == {
+        "elapsed": 200, "committed": True, "url": "https://example.test/redirect",
+        "status": "loading", "listeners": 0,
+    }
+    assert outcome["strict"]["elapsed"] == 500 and outcome["strict"]["status"] == "loading"
+    assert outcome["prior"]["elapsed"] == 250 and outcome["prior"]["committed"] is False
+    assert outcome["reload"]["elapsed"] == 300 and outcome["reload"]["committed"] is True
+    assert outcome["legacy"]["elapsed"] == 2000 and outcome["legacy"]["status"] == "complete"
+
+
 def answer_error(answer: dict) -> str | None:
     """The error out of a companion result frame, so a failure says what it was."""
     return answer.get("error")

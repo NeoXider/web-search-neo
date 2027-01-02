@@ -1,10 +1,8 @@
 """Client of the bridge daemon, and the WebDriver-compatible adapter above it.
 
-The listener that the Chrome companion dials lives in its own process now (see
-``bridge_daemon``), so what this module holds is a client of it: ``start()``
-means "make sure a daemon is reachable, spawning one if it is not", and
-``request()`` is relayed through that daemon to the extension. The public surface
-is unchanged, because ``browser_tools`` calls it from everywhere.
+``start()`` ensures that the bridge daemon is reachable and starts it if
+needed. ``request()`` relays commands through the daemon to the companion.
+The driver also exposes a bounded navigation call for the page-ready wait.
 """
 
 from __future__ import annotations
@@ -1536,11 +1534,13 @@ class ChromeBridgeDriver:
 
     def get(self, url: str) -> None:
         self.switch_to.default_content()
-        self.bridge.request(
-            "tabs.navigate",
-            {"tabId": self.tab_id, "url": url},
-            timeout=self._page_load_timeout,
-        )
+        self.bridge.request("tabs.navigate", {"tabId": self.tab_id, "url": url}, timeout=self._page_load_timeout)
+
+    def navigate_with_load_budget(self, url: str, timeout: float, wait_until: str) -> dict[str, Any]:
+        self.switch_to.default_content()
+        params = {"tabId": self.tab_id, "url": url, "waitUntil": wait_until,
+                  "loadTimeoutMs": int(max(0.0, timeout - 0.25) * 1000)}
+        return self.bridge.request("tabs.navigate", params, timeout=timeout)
 
     def _argument_expression(self, value: Any) -> str:
         if isinstance(value, ChromeBridgeElement):
@@ -1660,30 +1660,24 @@ class ChromeBridgeDriver:
             raise TimeoutException(str(exc)) from exc
         return result.get("value")
 
+    def _send_cdp(self, command: str, params: dict[str, Any], timeout: float) -> Any:
+        return self.bridge.request(
+            "cdp.send", {"tabId": self.tab_id, "sessionId": self._frame_session_id,
+                         "method": command, "params": params}, timeout=timeout,
+        )
+
+    def probe_ready_state(self, params: dict[str, Any], timeout: float) -> Any:
+        # A late read-only probe must not terminate an unrelated page script.
+        return self._send_cdp("Runtime.evaluate", params, timeout)
+
     def execute_cdp_cmd(self, command: str, params: dict[str, Any], timeout=None) -> Any:
-        # A screenshot of a tab that is not on screen is the one command whose
-        # cost is set by the window manager rather than by the page. Measured on
-        # this Chrome: about 70 ms while the browser window is being composited,
-        # but tens of seconds - 25 s, 33 s, and once no answer at all - whenever
-        # another window covers it, which is the normal state of affairs while
-        # the user works elsewhere. The script timeout is far too short for that
-        # and turns a slow picture into a failed call. An explicit caller timeout
-        # overrides both: an awaited promise may wait on real user action (a human
-        # solving a captcha), which 15 s of default patience would fail early.
+        # A covered window can take tens of seconds to capture. A caller's
+        # explicit limit still takes precedence over the screenshot allowance.
         timeout = min(max(float(timeout), 1.0), 600.0) if timeout is not None else (
             SCREENSHOT_TIMEOUT if command == "Page.captureScreenshot" else self._command_timeout()
         )
         try:
-            return self.bridge.request(
-                "cdp.send",
-                {
-                    "tabId": self.tab_id,
-                    "sessionId": self._frame_session_id,
-                    "method": command,
-                    "params": params,
-                },
-                timeout=timeout,
-            )
+            return self._send_cdp(command, params, timeout)
         except TimeoutError as exc:
             if command == "Runtime.evaluate":  # run_script: stop the script, or the tab stays frozen
                 self._terminate_execution()

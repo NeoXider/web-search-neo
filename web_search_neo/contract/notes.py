@@ -303,6 +303,7 @@ _ACTION_NOTES = {
     "open": {
         "auto_launch": "With profile_mode=current, auto_launch=true starts Chrome if closed and waits up to 30 seconds for the companion. window_mode=hidden by default. Windows also supports minimized.",
         "attach_timeout_seconds": "Debugger attach budget for this call, 5–600 seconds. Without an override or WSN_ATTACH_TIMEOUT, starts at 60 seconds and can grow to 240 while Chrome responds.",
+        "wait_until": "complete (default) waits for page assets. interactive permits automation once the new document can accept input; wait for the target element before acting.",
         "profile_mode": {
             "current": "the user's signed-in Chrome through the companion extension (explicit only since 1.20)",
             "auto": "current, falling back to a headless temporary profile",

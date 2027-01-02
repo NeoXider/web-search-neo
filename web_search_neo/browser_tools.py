@@ -1949,7 +1949,7 @@ def open_page(
     owned_profile: dict[str, Any] | None = None,
     keep_beforeunload: bool | None = None,
     auto_launch: bool = False,
-    window_mode: WindowMode = "hidden",
+    window_mode: WindowMode = "hidden", wait_until: str = "complete",
 ) -> dict[str, Any]:
     """Open a URL in a reusable rendered browser session.
 
@@ -2075,8 +2075,7 @@ def open_page(
             _apply_tab_label(session, session_id, label_tab=label_tab)
             _apply_tab_activity(session, session_id, label_tab=label_tab)
             _apply_agent_presence(session, session_id)
-            session.driver.get(normalized)
-            _wait_until_ready(session.driver, timeout_seconds)
+            page_ready.navigate_and_wait(session.driver, normalized, timeout_seconds, wait_until)
             # A new document drops the gate. Re-arm it, because a caller that
             # asked this session for step mode expects the next page to be
             # frozen too, not to run free while they wonder why nothing steps.

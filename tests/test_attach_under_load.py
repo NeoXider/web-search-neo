@@ -521,6 +521,64 @@ def test_the_wait_for_a_page_ends_when_the_caller_said_however_slow_each_poll_is
         page_ready.wait_until_ready(streaming, 3.0, now=clock, sleep=tick)
 
 
+def test_open_shares_the_navigation_budget_and_can_accept_interactive(monkeypatch) -> None:
+    from web_search_neo import page_ready
+
+    clock = _Clock()
+    started = clock.now
+    page = _LoadingPage(state="interactive")
+    requests = []
+
+    def navigate(url, timeout, wait_until):
+        requests.append((url, timeout, wait_until))
+        clock.now += 4.0
+        return {"navigation_committed": True}
+
+    wait = page_ready.wait_until_ready
+    page.navigate_with_load_budget = navigate
+    monkeypatch.setattr(page_ready.time, "monotonic", clock)
+    monkeypatch.setattr(page_ready, "wait_until_ready", lambda *args, **kwargs: wait(
+        *args, **kwargs, now=clock, sleep=lambda seconds: None,
+    ))
+    page_ready.navigate_and_wait(page, "https://example.test/probe", 5.0, "interactive")
+
+    assert requests == [("https://example.test/probe", 5.0, "interactive")]
+    assert clock.now - started == pytest.approx(4.0)
+    assert page.limits == [pytest.approx(1.0)]
+
+
+def test_ready_probe_keeps_a_subsecond_budget_without_stopping_scripts() -> None:
+    from types import SimpleNamespace
+
+    from web_search_neo import page_ready
+    from web_search_neo.chrome_bridge import ChromeBridgeDriver
+
+    calls = []
+    driver = ChromeBridgeDriver.__new__(ChromeBridgeDriver)
+
+    def request(method, params, *, timeout):
+        calls.append((method, params["method"], timeout))
+        raise TimeoutError("late probe")
+
+    driver.tab_id, driver._frame_session_id = 71, None
+    driver.bridge = SimpleNamespace(request=request)
+
+    assert page_ready._ready_state(driver, 0.2) is None
+    assert calls == [("cdp.send", "Runtime.evaluate", 0.2)]
+
+
+def test_open_does_not_probe_the_old_document_after_uncommitted_navigation() -> None:
+    from selenium.common.exceptions import TimeoutException
+
+    from web_search_neo import page_ready
+
+    page = _LoadingPage()
+    page.navigate_with_load_budget = lambda *args: {"navigation_committed": False}
+    with pytest.raises(TimeoutException, match="did not commit"):
+        page_ready.navigate_and_wait(page, "https://example.test/probe", 5.0, "interactive")
+    assert page.limits == []
+
+
 def test_a_selenium_page_is_asked_the_way_it_always_was() -> None:
     from web_search_neo import page_ready
 

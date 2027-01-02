@@ -31,7 +31,7 @@ from web_search_neo.fetch import api as fetch_api
 from web_search_neo.fetch import content as fetch_content
 from web_search_neo import dispatch
 
-__version__ = "1.38.0"
+__version__ = "1.38.1"
 
 log = configure_server_log()  # per-user state dir; see log_setup.py
 
@@ -380,9 +380,9 @@ async def browser_open_page(
     geolocation: dict[str, Any] | None = None,
     persist: bool | None = None, keep_beforeunload: bool | None = None,
     auto_launch: bool = False, window_mode: WindowMode = "hidden", attach_timeout_seconds: float | None = None,
+    wait_until: Literal["complete", "interactive"] = "complete",
 ) -> dict[str, Any]:
     """Open isolated by default; an existing session keeps its mode, current is explicit.
-
     Named isolated/temporary sessions survive this server; persist=false opts out.
     persist=true also parks self-opened current tabs; reattach continues parked work.
     Fingerprint overrides apply only to owned browsers. headless=false is visible.
@@ -407,7 +407,7 @@ async def browser_open_page(
             timezone=timezone,
             locale=locale,
             geolocation=geolocation,
-            persist=persist, keep_beforeunload=keep_beforeunload,
+            persist=persist, keep_beforeunload=keep_beforeunload, wait_until=wait_until,
             **({"auto_launch": True, "window_mode": window_mode} if auto_launch else {}),
         )
     )

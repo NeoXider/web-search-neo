@@ -1,4 +1,4 @@
-"""Waiting for a page to finish loading, within the time the caller gave.
+"""Wait for the requested DOM state within the caller's page-load budget.
 
 `open` polls ``document.readyState`` until it reads "complete". Each poll is a
 script the page's own thread has to answer, and a heavy page on a busy machine
@@ -29,11 +29,10 @@ def _ready_state(driver: Any, limit: float) -> str | None:
     """``document.readyState``, or None when the page did not answer within ``limit``."""
     try:
         if getattr(driver, "is_extension_bridge", False):
-            # The companion bridge takes a per-call limit; a limit the caller names is kept
-            # to the second, so one poll cannot outlive the wait it belongs to.
-            answer = driver.execute_cdp_cmd(
-                "Runtime.evaluate", {"expression": _READY_EXPRESSION, "returnByValue": True}, timeout=limit
-            )
+            params = {"expression": _READY_EXPRESSION, "returnByValue": True}
+            probe = getattr(driver, "probe_ready_state", None)
+            answer = (probe(params, limit) if callable(probe)
+                      else driver.execute_cdp_cmd("Runtime.evaluate", params, timeout=limit))
             return str(((answer or {}).get("result") or {}).get("value") or "") or None
         return str(driver.execute_script(f"return {_READY_EXPRESSION}") or "") or None
     except TimeoutError:
@@ -46,19 +45,39 @@ def wait_until_ready(
     *,
     now: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    deadline: float | None = None,
+    wait_until: str = "complete",
 ) -> None:
-    """Return once the page reads "complete"; raise ``TimeoutException`` when it has not in time."""
+    """Poll for the requested DOM state within the remaining load budget."""
     timeout = max(1.0, float(timeout_seconds))
-    deadline = now() + timeout
+    deadline = now() + timeout if deadline is None else deadline
     state: str | None = None
-    while True:
-        state = _ready_state(driver, max(0.5, min(PROBE_SECONDS, deadline - now())))
-        if state == "complete":
+    while (remaining := deadline - now()) > 0:
+        state = _ready_state(driver, min(PROBE_SECONDS, remaining))
+        if state == "complete" or (state == "interactive" and wait_until == "interactive"):
             return
-        if now() >= deadline:
-            seen = f"document.readyState was still '{state}'" if state else "the page left the question unanswered"
-            raise TimeoutException(
-                f"the page did not finish loading within {timeout:.0f} s ({seen}); "
-                "a heavy page or a busy machine needs a larger timeout_seconds"
-            )
-        sleep(0.5 if state else 0.1)
+        sleep(max(0.0, min(0.5 if state else 0.1, deadline - now())))
+    seen = f"document.readyState was still '{state}'" if state else "the page left the question unanswered"
+    raise TimeoutException(
+        f"the page did not finish loading within {timeout:.0f} s ({seen}); "
+        "a heavy page or a busy machine needs a larger timeout_seconds"
+    )
+
+
+def navigate_and_wait(
+    driver: Any, url: str, timeout_seconds: float, wait_until: str = "complete",
+) -> None:
+    """Use a single current-Chrome load budget for navigation and its DOM wait."""
+    if wait_until not in {"complete", "interactive"}:
+        raise ValueError("wait_until must be 'complete' or 'interactive'")
+    timeout = max(1.0, float(timeout_seconds))
+    navigate = getattr(driver, "navigate_with_load_budget", None)
+    if callable(navigate) and getattr(driver, "is_extension_bridge", False):
+        deadline = time.monotonic() + timeout
+        tab = navigate(url, timeout, wait_until)
+        if tab.get("navigation_committed") is False:
+            raise TimeoutException(f"Chrome did not commit the requested navigation within {timeout:.0f} s.")
+        wait_until_ready(driver, timeout, deadline=deadline, wait_until=wait_until)
+    else:
+        driver.get(url)
+        wait_until_ready(driver, timeout, wait_until=wait_until)

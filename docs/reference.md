@@ -585,7 +585,10 @@ it on its own:
   polls - five seconds at most, never longer than the time that is left. A poll
   the busy page left unanswered means "not ready yet" instead of ending the whole
   `open`, and the wait ends at the caller's `timeout_seconds` however slow each
-  poll is.
+  poll is. Current Chrome shares that budget between companion navigation and
+  DOM polling. Use `wait_until: "interactive"` with `open` to reach an actionable
+  document while page assets still load, then wait for the exact control you need.
+  The default still waits for `complete`.
 - **Timeouts say what happened.** A bridge command that got no answer reports how
   long it waited and the CPU load when that extended the wait.
   `browser_status` checks whether the companion still responds. A page that did not finish loading says

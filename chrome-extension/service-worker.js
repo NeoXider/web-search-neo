@@ -33,7 +33,7 @@ import {createNodeRelay} from "./nodes.js";
 import {createDebuggerAttacher} from "./debugger-attach.js";
 import {createQuietUnload} from "./quiet-unload.js";
 import {createTabDiscard} from "./tab-discard.js";
-import {groupMap, groupedTabCommands, serializeTab, waitForTab} from "./tab-groups.js";
+import {groupedTabCommands, navigateTab} from "./tab-groups.js";
 
 export {loadBridgeToken, parseBridgeToken} from "./bridge-auth.js";
 
@@ -518,7 +518,7 @@ const commands = {
   ...groupedTabCommands({browserRun, beginBlankLaunch}),
   async "runtime.health"() { return {normal_windows: (await chrome.windows.getAll({windowTypes: ["normal"]})).length}; },
 
-  async "tabs.navigate"({tabId, url}) {
+  async "tabs.navigate"({tabId, url, loadTimeoutMs, waitUntil}) {
     const numericId = Number(tabId);
     await requireBackgroundTab(numericId, {interactive: true});
     await refuseWhilePaused("tabs.navigate");
@@ -526,8 +526,7 @@ const commands = {
       if (entry.tabId === numericId) childSessions.delete(key);
     }
     persistState();
-    await chrome.tabs.update(numericId, {url});
-    return serializeTab(await waitForTab(numericId), await groupMap());
+    return navigateTab(numericId, url, loadTimeoutMs, waitUntil);
   },
 
   async "tabs.remove"({tabId}) {

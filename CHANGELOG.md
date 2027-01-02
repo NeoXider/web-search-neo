@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.38.1
+
+- Current Chrome open shares its page-load timeout between companion navigation and DOM polling. Set wait_until="interactive" to work with a committed DOM while resources are still loading. The default waits for complete.
+
 ## 1.38.0
 
 - Stop idle headless Chrome processes for implicitly saved agent sessions while keeping their marked profiles recoverable. The default idle interval is 30 minutes. Profile retention remains 24 hours by default.

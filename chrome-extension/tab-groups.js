@@ -28,14 +28,43 @@ export async function groupMap() {
   return new Map(groups.map(group => [group.id, group]));
 }
 
-export async function waitForTab(tabId, timeoutMs = 20000) {
-  const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
+export async function waitForTab(
+  tabId, timeoutMs = 20000, ready = tab => tab.status === "complete",
+) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
     const tab = await chrome.tabs.get(tabId);
-    if (tab.status === "complete") return tab;
-    await new Promise(resolve => setTimeout(resolve, 100));
+    if (ready(tab) || Date.now() >= deadline) return tab;
+    await new Promise(resolve => setTimeout(resolve, Math.min(100, deadline - Date.now())));
   }
-  return chrome.tabs.get(tabId);
+}
+
+export async function navigateTab(tabId, url, timeoutMs, waitUntil) {
+  if (!Number.isFinite(timeoutMs)) {
+    await chrome.tabs.update(tabId, {url});
+    return serializeTab(await waitForTab(tabId), await groupMap());
+  }
+  const deadline = Date.now() + Math.max(0, Math.min(timeoutMs, 600000));
+  const previous = await chrome.tabs.get(tabId);
+  let loading = false;
+  let reloaded = false;
+  const onUpdated = (id, change) => {
+    if (id !== tabId) return;
+    if (change.status === "loading") loading = true;
+    if (loading && change.status === "complete") reloaded = true;
+  };
+  chrome.tabs.onUpdated.addListener(onUpdated);
+  try {
+    await chrome.tabs.update(tabId, {url});
+    // A reload may keep the same URL. The old document's "complete" is not a new commit.
+    const committed = tab => !tab.pendingUrl && !tab.discarded && Boolean(tab.url)
+      && (tab.url !== previous.url || reloaded);
+    const ready = tab => committed(tab) && (waitUntil === "interactive" || tab.status === "complete");
+    const tab = await waitForTab(tabId, Math.max(0, deadline - Date.now()), ready);
+    return {...serializeTab(tab, await groupMap()), navigation_committed: committed(tab)};
+  } finally {
+    chrome.tabs.onUpdated.removeListener(onUpdated);
+  }
 }
 
 // A new background tab joins the window that already holds our
