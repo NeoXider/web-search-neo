@@ -461,7 +461,7 @@ def create_driver(
             },
         )
     with ExitStack() as launch:
-        service_type = Service
+        service_type = _process_probe.driver_service(Service, mode, headless, owned_profile)
         attach_lease = None
         if mode == "attach":
             attach_lease = launch.enter_context(_managed_attach.lease(address))

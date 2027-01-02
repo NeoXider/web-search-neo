@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import ctypes
+import logging
 import os
 from pathlib import Path
 import subprocess
@@ -154,6 +155,70 @@ def job_breakaway() -> str:
 
 
 _DETACHED_LAUNCH: contextvars.ContextVar[bool] = contextvars.ContextVar("wsn_detached_launch", default=False)
+
+
+class _ExtendedLimits(ctypes.Structure):
+    _fields_ = [("basic", _BasicLimits), ("io", ctypes.c_ulonglong * 6),
+                ("memory_limits_and_peaks", ctypes.c_size_t * 4)]
+
+
+def _cleanup_job(process: Any) -> Any:
+    """Own only this freshly spawned ChromeDriver and its future children.
+
+    An unnamed non-inheritable Windows job is closed by the kernel on client
+    process death, even if neither Python nor Selenium gets to run cleanup.
+    """
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = ctypes.c_void_p
+    kernel.CreateJobObjectW.argtypes = (handle, ctypes.c_wchar_p)
+    kernel.CreateJobObjectW.restype = handle
+    kernel.SetInformationJobObject.argtypes = (handle, ctypes.c_int, handle, ctypes.c_ulong)
+    kernel.AssignProcessToJobObject.argtypes = (handle, handle)
+    kernel.CloseHandle.argtypes = (handle,)
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        limits = _ExtendedLimits()
+        limits.basic.flags = _JOB_KILL_ON_CLOSE
+        # JobObjectExtendedLimitInformation. Assign by Popen handle, never by PID.
+        if not kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not kernel.AssignProcessToJobObject(job, int(process._handle)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    except BaseException:
+        kernel.CloseHandle(job)
+        raise
+    return lambda: kernel.CloseHandle(job)
+
+
+def driver_service(base: Any, mode: str, headless: bool, profile: Any) -> Any:
+    """Keep disposable Windows headless browsers tied to the launching process."""
+    if (sys.platform != "win32" or mode not in {"isolated", "temporary"} or not headless
+            or profile is not None or _DETACHED_LAUNCH.get() or not isinstance(base, type)):
+        return base
+
+    class DisposableService(base):
+        _release_job = None
+
+        def start(self) -> None:
+            super().start()
+            # Selenium creates the browser session only after start returns.
+            try:
+                self._release_job = _cleanup_job(self.process)
+            except (OSError, AttributeError):
+                # Some parent jobs disallow nested membership. Preserve normal Selenium cleanup.
+                logging.getLogger(__name__).warning("No Windows crash guard for this disposable browser")
+
+        def stop(self) -> None:
+            try:
+                super().stop()
+            finally:
+                release, self._release_job = self._release_job, None
+                if release is not None:
+                    release()
+
+    return DisposableService
 
 
 @contextlib.contextmanager

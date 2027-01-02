@@ -44,7 +44,7 @@ from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.chromium.remote_connection import ChromiumRemoteConnection
 from selenium.webdriver.remote.webdriver import WebDriver as RemoteWebDriver
 
-from web_search_neo import process_probe, shim_bypass
+from web_search_neo import parked_idle, process_probe, shim_bypass
 from web_search_neo.actions import scripts as _scripts
 from web_search_neo.sessions import parking, owned_profiles, owned_recovery, process_tree
 
@@ -97,11 +97,13 @@ def write(session_id: str, record: dict[str, Any], expected_token: str | None = 
     return dict(stored, session_id=session_id)
 
 
-def reserve(session_id: str, mode: str, headless: bool, agent_label: str | None) -> dict[str, Any]:
+def reserve(session_id: str, mode: str, headless: bool, agent_label: str | None, *,
+            browser_idle_ttl: float = 0) -> dict[str, Any]:
     """Reserve a name/token before creating a profile or launching any process."""
     return write(session_id, {"kind": "owned", "state": "launching", "token": new_token(),
         "owner_pid": os.getpid(), "owner_started": process_probe.started_at(os.getpid()),
         "profile_mode": mode, "headless": headless, "agent_label": agent_label,
+        "browser_idle_ttl": browser_idle_ttl if 0 < browser_idle_ttl < float("inf") else 0,
         **owned_profiles.identity(session_id)})
 
 
@@ -369,27 +371,7 @@ def retire(record: dict[str, Any]) -> dict[str, Any]:
             record = owned_profiles.begin_removal(record)
         except (OSError, ValueError) as exc:
             return {"session_id": record.get("session_id"), "profile_removed": False, "problem": str(exc)}
-    problems: list[str] = []
-    how = "already_gone"
-    # A chromedriver provably gone is not asked (a refused loopback connect costs
-    # seconds on Windows); one whose start stamp was never read is asked over HTTP.
-    if (driver_alive(record) or not record.get("driver_started")) and driver_answers(record):
-        try:
-            ResumedChrome(record).quit()
-            how = "quit"
-        except Exception as exc:
-            problems.append(f"quitting the parked browser failed ({type(exc).__name__}: {exc})")
-    deadline = time.monotonic() + 5.0
-    while chrome_alive(record) and time.monotonic() < deadline:
-        time.sleep(0.2)
-    for label, alive, pid in (("Chrome", chrome_alive, record.get("chrome_pid")),
-                              ("chromedriver", driver_alive, record.get("driver_pid"))):
-        if alive(record):
-            how = "killed"
-            stamp = record.get("chrome_started" if label == "Chrome" else "driver_started")
-            problem = _scripts.kill_process_tree(int(pid), expected_stamp=stamp)
-            if problem:
-                problems.append(f"{label} {pid}: {problem}")
+    how, problems = _stop_processes(record)
     left = None
     # A killed Chrome's helpers can hold profile files for seconds after the main pid is gone.
     profile_deadline = time.monotonic() + PROFILE_REMOVAL_SECONDS
@@ -419,6 +401,35 @@ def retire(record: dict[str, Any]) -> dict[str, Any]:
     if problems:
         logger.warning("Retiring parked browser '%s': %s", record.get("session_id"), answer["problem"])
     return answer
+
+
+def _stop_processes(record: dict[str, Any]) -> tuple[str, list[str]]:
+    """Quit the driver first. Only the exact recorded process trees may be forced."""
+    problems: list[str] = []
+    how = "already_gone"
+    if (driver_alive(record) or not record.get("driver_started")) and driver_answers(record):
+        try:
+            ResumedChrome(record).quit()
+            how = "quit"
+        except Exception as exc:
+            problems.append(f"quitting the parked browser failed ({type(exc).__name__}: {exc})")
+    deadline = time.monotonic() + 5.0
+    while chrome_alive(record) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    for label, alive, pid in (("Chrome", chrome_alive, record.get("chrome_pid")),
+                              ("chromedriver", driver_alive, record.get("driver_pid"))):
+        if alive(record):
+            how = "killed"
+            stamp = record.get("chrome_started" if label == "Chrome" else "driver_started")
+            problem = _scripts.kill_process_tree(int(pid), expected_stamp=stamp)
+            if problem:
+                problems.append(f"{label} {pid}: {problem}")
+    return how, problems
+
+
+def _release_parked_browser(row: dict[str, Any], *, selected: bool = False) -> bool:
+    return parked_idle.release(row, claim=claim, owner_alive=owner_alive, stop=_stop_processes,
+                               stopped=profile_processes_stopped, selected=selected)
 
 
 def retire_and_forget(session_id: str, *, force: bool = False, expected_token: str | None = None) -> dict[str, Any] | None:
@@ -484,9 +495,12 @@ def ensure_watchdog(session_id: str, token: str) -> None:
         current = every.get(session_id)
         if not current or current.get("token") != token or current.get("state") == "retiring":
             return
+        # A helper from a previous installation knows only about the full
+        # profile TTL. Hand its group to a capable watcher on first use.
         helper = next(({k: row[k] for k in ("watchdog_pid", "watchdog_started", "watchdog_group")}
                        for row in every.values()
                        if row.get("state") != "retiring" and row.get("watchdog_group")
+                       and row.get("watchdog_idle_v1") is True
                        and process_probe.same_process(row.get("watchdog_pid"), row.get("watchdog_started"))), None)
         if helper is None:
             helper = _spawn_watchdog()
@@ -497,7 +511,7 @@ def ensure_watchdog(session_id: str, token: str) -> None:
         # previous helper died without cleaning them.
         for row in every.values():
             if row.get("state") != "retiring":
-                row.update(helper)
+                row.update(helper, watchdog_idle_v1=True)
         current.update(helper, watchdog_token=token, watchdog_ttl=parking.ttl_seconds())
 
     parking.transact(assign, registry_path())
@@ -536,7 +550,7 @@ def _watch_once(session_id: str, token: str, poll_seconds: float, *,
     if record.get("state") in {"live", "launching"} and not owner_alive(record):
         # The server died without parking it: parked from now, TTL from now.
         claim(session_id, lambda current: {"state": "parked", "updated_at": time.time(),
-                                           "parked_at": time.time()}
+                                           "owner_pid": None, "owner_started": None, "parked_at": time.time()}
               if current.get("token") == token and current.get("state") in {"live", "launching"}
               and not owner_alive(current) else None)
         return 0.0
@@ -545,19 +559,24 @@ def _watch_once(session_id: str, token: str, poll_seconds: float, *,
         return None
     if record.get("state") != "parked":
         return poll_seconds
+    if parked_idle.due(record, time.time()):
+        _release_parked_browser(record)
+        return poll_seconds
     left = float(record.get("updated_at") or 0) + parking.record_ttl(record) - time.time()
     return max(0.2, min(poll_seconds, left))
 
 
 def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments == ["--list-suspendable"] or (len(arguments) == 2 and arguments[0] == "--suspend-parked"):
+        return parked_idle.command(arguments, records(), owner_alive, _release_parked_browser)
     if len(arguments) == 2 and arguments[0] == "--watch-all":
         return watch_all(arguments[1])
     if len(arguments) == 3 and arguments[0] == "--watch":
         # Older MCP clients still launch the per-session entry point.
         ensure_watchdog(arguments[1], arguments[2])
         return 0
-    print("usage: python -m web_search_neo.owned_parking --watch-all GROUP", file=sys.stderr)
+    print("usage: python -m web_search_neo.owned_parking --list-suspendable | --suspend-parked SHA256 | --watch-all GROUP", file=sys.stderr)
     return 2
 
 

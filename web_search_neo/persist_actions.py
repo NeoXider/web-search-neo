@@ -170,6 +170,7 @@ def adopt(session_id: str, record: dict[str, Any]) -> Any:
 
 def open_page(url: str, session_id: str = "default", **options: Any) -> dict[str, Any]:
     """Named owned sessions persist by default; explicit false keeps disposable work."""
+    requested = options.get("persist")
     if options.get("persist") is None:
         live = _live(session_id)
         mode = str(options.get("profile_mode") or (live.profile_mode if live is not None else "isolated"))
@@ -204,14 +205,24 @@ def open_page(url: str, session_id: str = "default", **options: Any) -> dict[str
             except ReattachRefused as refused:
                 raise ValueError(str(refused)) from refused
         else:
-            record = owned_parking.reserve(session_id, resolved, options.get("headless") is not False,
-                                           options.get("agent_label"))
+            headless = options.get("headless") is not False
+            record = owned_parking.reserve(session_id, resolved, headless, options.get("agent_label"),
+                browser_idle_ttl=browser_tools._idle_ttl_seconds() if requested is None and headless else 0)
             try:
                 owned_profiles.prepare(record)
+                # Navigation may never return. The shared helper must already
+                # be present when publish_driver records both process identities.
+                if record.get("browser_idle_ttl"):
+                    _ensure_watchdog(session_id, record)
             except Exception:
                 owned_recovery.parked(record, owned_parking.claim)
                 raise
             options["owned_profile"] = record
+    if requested is True and (live := _live(session_id)) is not None and live.owned_record_token:
+        # A caller explicitly promoting an existing implicit session keeps the browser warm.
+        owned_parking.claim(session_id, lambda row: {"browser_idle_ttl": 0}
+            if row.get("token") == live.owned_record_token and row.get("owner_pid") == os.getpid()
+            and row.get("state") == "live" else None)
     try:
         with process_probe.detached_launch():
             answer = browser_tools.open_page(url, session_id=session_id,
