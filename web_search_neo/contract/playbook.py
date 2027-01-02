@@ -5,6 +5,7 @@ from typing import Any
 _AUTOMATION_SKILL = {
     "name": "web-search-neo-browser",
     "goal": "Drive one named browser session with an inspect -> act -> verify loop.",
+    "cleanup": "Use persist=false on one-off opens. Close only your session_id in a final step, including after errors. Park only work that needs to resume.",
     "schema": {
         "rule": "Before guessing any optional parameter, call web_info(topic='action_schema', params={'action': name}).",
         "timeouts": "timeout_ms does not exist. The exact schema may name timeout_seconds for a wait or wait_seconds for post-action settling; unknown keys are refused.",

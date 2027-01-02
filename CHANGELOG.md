@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased (1.37.0 protocol-compatible client patch)
+## 1.38.0
+
+- Stop idle headless Chrome processes for implicitly saved agent sessions while keeping their marked profiles recoverable. The default idle interval is 30 minutes. Profile retention remains 24 hours by default.
+- On Windows, tie disposable headless ChromeDriver trees to the launching client when job assignment is available. A crashed client can no longer leave those processes behind.
+- Limit Companion's automatic tab cleanup to abandoned blank tabs from interrupted launches. Protect tabs handed to a client and tabs the user has taken over. Remind agents to close their own sessions even when a step fails.
 
 - Recommend Python 3.13 for new checkouts and add `make_mcp_config.py --require-python MAJOR.MINOR` to verify the actual checkout virtualenv before generating a client entry.
 - Report the Web Search Neo version in MCP initialization metadata for both compact and legacy tool modes.

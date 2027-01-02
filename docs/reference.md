@@ -279,7 +279,7 @@ fallback.
 
 **Automatic updates.** In an editable git checkout the MCP worker and the bridge daemon check upstream in the background (every 5 minutes by default, first check 15 seconds after start) and run the same detached `--update` as the Update button, only while nothing is being driven: no active tool call, no held tabs, no open current-Chrome sessions and no bridge claims. The update pulls fast-forward-only, reinstalls when an install spec changed, starts a fresh bridge daemon and reloads the companion. The MCP stdio server also runs a supervisor around its Python worker: after an update that changed Python files the worker is replaced in place, the MCP handshake is replayed and clients get `notifications/tools/list_changed`, so the session survives without restarting Claude Code or the harness. Installed wheels are left alone. Set `WEB_SEARCH_NEO_AUTO_UPDATE=0` (or `false`/`off`/`no`) to disable periodic updates, the daemon watcher and the supervisor; `WEB_SEARCH_NEO_AUTO_UPDATE_INTERVAL`, `WEB_SEARCH_NEO_AUTO_UPDATE_INITIAL` and `WEB_SEARCH_NEO_AUTO_UPDATE_WAIT` tune the timing in seconds, and watcher actions are recorded in `~/.web-search-neo/auto-update.log` (applied updates still land in `~/.web-search-neo/update.log`).
 
-The bundled companion is version 1.37.0 (`tabs.quietUnload` is described in
+The bundled companion is version 1.38.0 (`tabs.quietUnload` is described in
 "Dialogs, downloads, navigation"): reload it once for that to be live, with Reload
 on its card at `chrome://extensions` or by restarting Chrome. Chrome does not refresh an unpacked
 extension by itself, but from 1.3.1 the server does it instead: the worker
@@ -919,7 +919,17 @@ at most 64 owned profile records are retained. An explicit close or expired park
 only a matching marker/profile whose processes are proven stopped. A fresh dead browser does
 not cause its persistent storage to be deleted.
 
-The whole browser the server launched is parked instead of one tab. Chrome and
+Use `persist: false` for one-off checks and call `close` on your own session
+in a final cleanup step even if the check fails. For new named headless
+`temporary` and `isolated` sessions with `persist` omitted, the watchdog
+releases Chrome and its driver after 30 minutes parked by default.
+`WEB_SEARCH_NEO_SESSION_IDLE_TTL` sets the delay in seconds at launch.
+Zero disables this idle cleanup. Explicit `persist: true`, visible windows,
+personal Chrome and legacy parked records do not opt into it. Because relaunch
+restores the profile, save in-page work before leaving. The profile keeps its
+original expiration time.
+
+For a deliberately interrupted task, the whole browser can be parked. Chrome and
 chromedriver are started so they can outlive the server; at exit the session is
 recorded (chromedriver's URL and session, the pids with their start stamps, the
 profile, the window it drove) instead of quit, and a later server continues it
@@ -929,7 +939,7 @@ killed on a pid whose start stamp no longer matches. All records in the same reg
 and starts the parked TTL. On Windows, cleanup checks the recorded process
 start time and stops the process through the same handle. If an ID was reused
 or the identity cannot be verified, cleanup skips that process.
-A fresh marked profile remains recoverable even when its browser process is dead. Cleanup happens only after the parked
+A fresh marked profile remains recoverable even when its browser process is dead. Profile removal happens only after the parked
 `WEB_SEARCH_NEO_PARKED_SESSION_TTL` expires or an explicit `close`, with ownership,
 marker and process-death proof. When the
 MCP client runs the server inside a Windows job object that ends every child with
@@ -1126,8 +1136,9 @@ refusal at the cap names the setting and lists every holder - session, agent, ta
 age, idle time, busy flag and last URL. Sessions idle past
 `WEB_SEARCH_NEO_SESSION_IDLE_TTL` (default 30 minutes, zero disables it) are checked
 every minute and at capacity. Busy sessions and active macro jobs are protected.
-Periodic cleanup detaches from personal Chrome. The companion handles closing
-agent-created tabs according to the popup setting, retrying temporarily protected tabs.
+Periodic cleanup detaches from personal Chrome. With automatic cleanup enabled,
+the companion only considers leftover blank tabs from interrupted opens in this
+Chrome run. It leaves successfully handed-off and user-controlled tabs alone.
 `close_all` with `scope="all"` and `idle_for_seconds` releases orphaned
 slots explicitly without touching anything in use.
 

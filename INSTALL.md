@@ -2,7 +2,7 @@
 
 This guide installs the MCP server from source and connects it to LM Studio or another stdio-compatible MCP client.
 
-It describes version 1.37.0. The Python package, the server, and the bundled Chrome
+It describes version 1.38.0. The Python package, the server, and the bundled Chrome
 companion carry that same version, and the bridge only accepts a companion that speaks the
 current handshake (bridge protocol 2, since 1.15.0) — see [Updating](#updating) if an older one is already
 installed.
@@ -304,7 +304,7 @@ Earlier revisions tried to perform those clicks for you through Windows UI Autom
 code is gone. It depended on the interface language, on which window happened to have focus,
 and on a folder picker that the automation backend does not even enumerate.
 
-The bundled companion is version 1.37.0 and declares six permissions: `alarms`, `debugger`,
+The bundled companion is version 1.38.0 and declares six permissions: `alarms`, `debugger`,
 `notifications`, `storage`, `tabs`, and `tabGroups`. There are no content scripts and no `host_permissions`;
 page access comes from `debugger`, which attaches the Chrome DevTools Protocol to the tabs
 the agent drives. `alarms` exists because Chrome suspends an idle MV3 service worker after
@@ -716,7 +716,7 @@ Set these for the MCP server process before it starts.
 | `WEB_SEARCH_NEO_BROWSER_USER_AGENT` | Override the User-Agent of rendered sessions. |
 | `WEB_SEARCH_NEO_PROFILE_ROOT` | Root directory for `persistent` Chrome profiles. |
 | `WEB_SEARCH_NEO_MAX_SESSIONS` | How many browser sessions one server holds at once, default `30`; any number is accepted, and `0` (or `unlimited`) removes the cap. The cap is per process and parallel agents share it, so raise it when several agents each need a page of their own. |
-| `WEB_SEARCH_NEO_SESSION_IDLE_TTL` | Seconds a session may sit unused before it is reaped when the cap is reached, default `1800`. |
+| `WEB_SEARCH_NEO_SESSION_IDLE_TTL` | Idle timeout for session cleanup and for suspending implicitly saved headless browsers after parking. Default `1800` seconds. Set `0` to disable idle cleanup. The separate parked profile expiry still applies. |
 | `WEB_SEARCH_NEO_PARKED_SESSION_TTL` | Seconds a `persist=true` session stays re-attachable while parked, default `86400` (24 hours), at least `60`. |
 | `WEB_SEARCH_NEO_HTTP_SESSION_TTL` | Idle lifetime of an `http_session` cookie jar, default `1800` seconds, at least `60`. |
 | `WEB_SEARCH_NEO_FETCH_COOKIE_JAR` | `0` stops plain page fetches from keeping a per-host cookie jar between calls. |
@@ -861,7 +861,7 @@ or when `setup_current_chrome` answered `self_update: "unsupported"` or `"timeou
    very directory **Load unpacked** points at, then reload the extension. Restarting the
    daemon does not help and never did after the daemon learned to re-read the token file:
    it already fetches the current secret from disk before calling anything a mismatch.
-3. Check the card's version. It must read 1.37.0 once the reload has taken. A build older
+3. Check the card's version. It must read 1.38.0 once the reload has taken. A build older
    than 1.15.0 speaks bridge protocol 1 and is refused with `Expected Web Search Neo bridge
    protocol 2; update and reload the companion`; a newer one that is merely behind still
    connects, but Chrome only picks up the new manifest on reload.
