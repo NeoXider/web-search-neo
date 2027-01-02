@@ -17,13 +17,16 @@ import {
   pushEntry,
   trackPending,
 } from "./events.js";
-import {agentMessage, applyGlobalBadge, jobCommands, noteAgentCommand} from "./agent-badges.js";
+import {
+  agentMessage, applyGlobalBadge, beginBlankLaunch, configureIdleCleanup, finishBlankLaunch,
+  jobCommands, noteAgentCommand, protectTabFromIdleCleanup,
+} from "./agent-badges.js";
 import {createBackgroundRenderControls} from "./background-capture.js";
 import {createTabFollower} from "./tab-follow.js";
 import {selfCodeHash} from "./code-hash.js";
 import {PROTOCOL_VERSION, advanceHandshake, bytesToHex, loadBridgeToken, newNonce} from "./bridge-auth.js";
 import {
-  activeTabControlState, controlMessage, loadActiveTabControl, onPause, pauseState, presenceStandIn,
+  activeTabControlState, controlMessage, loadActiveTabControl, loadPause, onPause, pauseState, permitsIdleCleanup, presenceStandIn,
   refuseWhilePaused, requireBackgroundTab,
 } from "./control.js";
 import {createNodeRelay} from "./nodes.js";
@@ -523,10 +526,15 @@ const commands = {
     return serializeTab(await chrome.tabs.get(Number(tabId)), await groupMap());
   },
 
-  async "tabs.create"({url = "about:blank", group = "AI"}) {
+  async "tabs.create"({url = "about:blank", group = "AI"}, _connection, launch) {
     const windowId = await windowForNewTab(group);
     if (windowId === null) throw new Error("Open a normal Chrome window before creating a background agent tab.");
+    if (url === "about:blank") launch.run = browserRun();
     const tab = await chrome.tabs.create({url, active: false, windowId});
+    if (url === "about:blank") {
+      launch.blank = tab.id;
+      beginBlankLaunch(tab.id);
+    }
     await ensureGroup(tab.id, group);
     // A blank tab has nothing to load and the server navigates it next, so it is not
     // worth the ten seconds a busy Chrome can take to call it "complete".
@@ -938,6 +946,17 @@ export function isLiveConnection(connection) {
   return Boolean(connection) && connection === socket && verified && connection.readyState === WebSocket.OPEN;
 }
 
+configureIdleCleanup(async () => {
+  const connection = socket;
+  if (!isLiveConnection(connection)) return null;
+  const runRead = browserRun();
+  await loadPause();
+  const run = await runRead;
+  const available = () => enabled && isLiveConnection(connection) && runPromise === runRead &&
+    permitsIdleCleanup() && Date.now() - lastBridgeMessageAt < BRIDGE_SILENCE_MS;
+  return available() ? {run, available} : null;
+});
+
 function sendResult(connection, id, payload) {
   if (!isLiveConnection(connection)) {
     console.warn(`bridge: dropped the result for ${id}; its connection is gone`);
@@ -958,6 +977,8 @@ export async function handleCommand(connection, message) {
   const {id, method} = message;
   const raw = message.params && typeof message.params === "object" ? message.params : {};
   if (!isLiveConnection(connection)) return;
+  protectTabFromIdleCleanup(raw.tabId);
+  const launch = {};
   let payload;
   let params = raw;
   try {
@@ -975,12 +996,20 @@ export async function handleCommand(connection, message) {
     if (method === "tabs.discard") {
       await requireBackgroundTab(params.tabId);
     }
-    payload = {result: await handler(params, connection)};
+    payload = {result: await handler(params, connection, launch)};
   } catch (error) {
     payload = {error: `${error?.name || "Error"}: ${error?.message || error}`};
   }
-  noteAgentCommand(message, raw, payload);
-  sendResult(connection, id, payload);
+  const delivered = sendResult(connection, id, payload);
+  if (launch.blank !== undefined) {
+    // The daemon can grant a claim only after a successful reply gives it the
+    // tab id. Keep a cleanup candidate if the create failed or could not reply.
+    const sentTab = delivered && payload.result?.id === launch.blank;
+    void launch.run.then(run => finishBlankLaunch(launch.blank, sentTab, run, message.agent));
+    if (sentTab) noteAgentCommand(message, raw, payload);
+  } else {
+    noteAgentCommand(message, raw, payload);
+  }
 }
 
 function setBadge(online) {

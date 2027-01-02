@@ -65,8 +65,10 @@ default** (`WEB_SEARCH_NEO_FETCH_SOLVER` names a registered one).
   attach budget on a call and `timeout_seconds` on `open` for a slow page load.
 - A banner appears on driven tabs when the profile is not isolated; run isolated
   modes when the banner would be seen by someone.
-- Sessions are per profile; keep the one you were given, name new ones, and park
-  the ones you are done with.
+- Reuse your assigned session. For one-off work use `persist:false` on `open`,
+  then `close` your own `session_id` when done, including after a failed task.
+  Release held input first. Keep a session parked only for an intentional handoff
+  or later continuation and record its `session_id` and `resume_action`.
 
 ## Cheap rules that came from real mistakes here
 

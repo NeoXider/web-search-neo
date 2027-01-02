@@ -9,9 +9,13 @@ from test_chrome_bridge import _WORKER_READY, _node_worker_eval, requires_node
 _JOBS_WORLD = _BADGE_WORLD + """
 const removed = [];
 globalThis.__removed = removed;
-chrome.tabs.get = async tabId => ({id: tabId, windowId: 5, active: tabId === 72, pinned: false, audible: false,
-                                   title: "Tab " + tabId, url: "https://example.test/" + tabId});
+chrome.tabs.get = async tabId => ({id: tabId, windowId: 5, active: tabId === 72, pinned: tabId === 78, audible: tabId === 80,
+                                   title: "Tab " + tabId, status: "complete",
+                                   url: tabId === 77 ? "https://example.test/work" : "about:blank"});
 chrome.tabs.remove = async tabId => { removed.push(tabId); };
+const activationHandlers = [];
+chrome.tabs.onActivated = {addListener: handler => { activationHandlers.push(handler); }};
+globalThis.__activate = event => activationHandlers.forEach(handler => handler(event));
 chrome.windows.get = async windowId => ({id: windowId, focused: true});
 const notes = [];
 globalThis.__notes = notes;
@@ -30,7 +34,9 @@ chrome.notifications = {
 @requires_node
 def test_an_idle_tab_the_agent_opened_is_closed_and_nothing_else() -> None:
     outcome = _node_worker_eval(
-        """
+        _WORKER_READY + _VERIFY + """
+        globalThis.__activate({tabId: 79});
+        await openSocket();
         await globalThis.__sleep(40);
         globalThis.__fire("alarm", {name: "agent-activity-sweep"});
         await globalThis.__sleep(60);
@@ -41,18 +47,25 @@ def test_an_idle_tab_the_agent_opened_is_closed_and_nothing_else() -> None:
         prelude=_JOBS_WORLD + """
         chrome.debugger.getTargets = async () => [{tabId: 74, attached: true}];
         const old = Date.now() - 61 * 60 * 1000;
-        globalThis.__seedSession({agent_activity: {activity: {
-          "70": {tabId: 70, at: old, agent: "a", pid: 1, method: "tabs.create", claim: null, created: true},
+        const run = "browser-run";
+        globalThis.__seedSession({browser_run: run, agent_activity: {activity: {
+          "70": {tabId: 70, at: old, agent: "a", pid: 1, method: "tabs.create", created: true, unfinishedRun: run},
           "71": {tabId: 71, at: old, agent: "a", pid: 1, method: "cdp.send", claim: null, created: false},
-          "72": {tabId: 72, at: old, agent: "a", pid: 1, method: "tabs.create", claim: null, created: true},
+          "72": {tabId: 72, at: old, agent: "a", pid: 1, method: "tabs.create", created: true, unfinishedRun: run},
           "73": {tabId: 73, at: Date.now() - 5 * 60 * 1000, agent: "a", pid: 1, method: "tabs.create", claim: null,
-                 created: true},
-          "74": {tabId: 74, at: old, agent: "b", pid: 2, method: "tabs.create", claim: "b", created: true},
+                 created: true, unfinishedRun: run},
+          "74": {tabId: 74, at: old, agent: "b", pid: 2, method: "tabs.create", created: true, unfinishedRun: run},
+          "75": {tabId: 75, at: old, agent: "a", pid: 1, method: "debugger.detach", created: true},
+          "76": {tabId: 76, at: old, agent: "a", pid: 1, method: "tabs.create", created: true, unfinishedRun: "old-run"},
+          "77": {tabId: 77, at: old, agent: "a", pid: 1, method: "tabs.create", created: true, unfinishedRun: run},
+          "78": {tabId: 78, at: old, agent: "a", pid: 1, method: "tabs.create", created: true, unfinishedRun: run},
+          "79": {tabId: 79, at: old, agent: "a", pid: 1, method: "tabs.create", created: true, unfinishedRun: run},
+          "80": {tabId: 80, at: old, agent: "a", pid: 1, method: "tabs.create", created: true, unfinishedRun: run},
         }, retired: []}});
         """,
     )
-    # 70: opened by the agent, an hour idle -> closed. 71: the person's own tab the agent only
-    # attached to -> never closed. 72 is selected, 73 is recent, and 74 has a debugger.
+    # 70 is an abandoned blank launch. 75 can be parked or held with its debugger
+    # detached, 76 is from another browser run, 77 has content and 79 was activated.
     assert outcome["removed"] == [70]
     assert outcome["settings"] == {"enabled": True, "minutes": 60}
     # Off is remembered, and the minutes are kept within 6 min .. 24 h.
@@ -62,7 +75,8 @@ def test_an_idle_tab_the_agent_opened_is_closed_and_nothing_else() -> None:
 @requires_node
 def test_sweep_retries_a_protected_agent_tab_after_popup_read() -> None:
     outcome = _node_worker_eval(
-        """
+        _WORKER_READY + _VERIFY + """
+        await openSocket();
         await globalThis.__sleep(50);
         await globalThis.__message({type: "companion.agentTabs"});
         const before = [...globalThis.__removed];
@@ -74,13 +88,70 @@ def test_sweep_retries_a_protected_agent_tab_after_popup_read() -> None:
         prelude=_JOBS_WORLD + """
         chrome.debugger.getTargets = async () => [{tabId: 74, attached: true}];
         const old = Date.now() - 61 * 60 * 1000;
-        globalThis.__seedSession({agent_activity: {activity: {
-          "74": {tabId: 74, at: old, agent: "a", pid: 1, method: "tabs.create", created: true},
+        globalThis.__seedSession({browser_run: "browser-run", agent_activity: {activity: {
+          "74": {tabId: 74, at: old, agent: "a", pid: 1, method: "tabs.create", created: true, unfinishedRun: "browser-run"},
           "75": {tabId: 75, at: old, agent: "a", pid: 1, method: "cdp.send", created: false},
         }, retired: []}});
         """,
     )
     assert outcome == {"before": [], "after": [74]}
+
+
+@requires_node
+def test_sweep_waits_for_the_bridge_and_respects_take_over() -> None:
+    outcome = _node_worker_eval(
+        _WORKER_READY + _VERIFY + """
+        const sweep = () => globalThis.__fire("alarm", {name: "agent-activity-sweep"});
+        sweep();
+        await globalThis.__sleep(40);
+        const disconnected = [...globalThis.__removed];
+        await openSocket();
+        await globalThis.__message({type: "companion.setPaused", paused: true});
+        sweep();
+        await globalThis.__sleep(40);
+        const paused = [...globalThis.__removed];
+        await globalThis.__message({type: "companion.setPaused", paused: false});
+        sweep();
+        await globalThis.__waitFor(() => globalThis.__removed.length > 0, "cleanup after Resume");
+        return {disconnected, paused, resumed: globalThis.__removed};
+        """,
+        prelude=_JOBS_WORLD + """
+        chrome.debugger.getTargets = async () => [];
+        globalThis.__seedSession({browser_run: "browser-run", agent_activity: {activity: {
+          "74": {tabId: 74, at: Date.now() - 4_000_000, agent: "a", created: true, unfinishedRun: "browser-run"},
+        }, retired: []}});
+        """,
+    )
+    assert outcome == {"disconnected": [], "paused": [], "resumed": [74]}
+
+
+@requires_node
+def test_failed_blank_launch_is_remembered_but_a_delivered_launch_is_preserved() -> None:
+    outcome = _node_worker_eval(
+        _WORKER_READY + _VERIFY + """
+        const socket = await openSocket();
+        const failed = await run(socket, "lost", "tabs.create", {}, {label: "qa"});
+        chrome.tabs.group = async () => 10;
+        const opened = await run(socket, "opened", "tabs.create", {}, {label: "qa"});
+        const read = async () => (await chrome.storage.session.get("agent_activity")).agent_activity.activity;
+        await globalThis.__sleep(40);
+        const activities = await read();
+        const unfinished = Object.values(activities).filter(entry => entry.unfinishedRun).map(entry => entry.tabId);
+        for (const entry of Object.values(activities)) entry.at -= 4_000_000;
+        globalThis.__fire("alarm", {name: "agent-activity-sweep"});
+        await globalThis.__waitFor(() => globalThis.__removed.length > 0, "cleanup");
+        return {error: failed.error, opened: opened.result.id, unfinished, removed: globalThis.__removed};
+        """,
+        prelude=_JOBS_WORLD + """
+        let nextTab = 81;
+        chrome.tabs.create = async () => ({id: nextTab++});
+        chrome.tabs.group = async () => { throw new Error("Synthetic Chrome group failure"); };
+        chrome.tabGroups.update = async () => {};
+        chrome.windows.getAll = async () => [{id: 5, focused: true}];
+        chrome.debugger.getTargets = async () => [];
+        """,
+    )
+    assert outcome == {"error": "Error: Synthetic Chrome group failure", "opened": 82, "unfinished": [81], "removed": [81]}
 
 
 @requires_node

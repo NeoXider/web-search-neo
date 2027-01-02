@@ -154,6 +154,10 @@ stay reachable, so local services work unchanged.
   a tab of `current`, or since 1.20 the whole `temporary`/`isolated` browser. A new session
   must name that `profile_mode` (without one the call is refused). Continue it with
   `reattach`; `close` ends it for good. Read `persist_warning` in the answer.
+- Use `persist: false` on `open` for one-off work. Close your own `session_id` when
+  done, even after an error. If you held input, send `release_inputs` before `close`
+  with `continue_on_error: true` so cleanup still attempts the close. Reserve parked
+  sessions for intentional handoff or continuation and record the `resume_action`.
 - In Selenium sessions a page's new tab or popup comes back as `new_tabs` on the action
   that opened it; the session stays on its tab. Move with `tabs {op:"switch", handle}` or
   `follow_new_tab=true` on `click`/`click_text`; `tabs` also lists and closes them.
@@ -197,8 +201,8 @@ stay reachable, so local services work unchanged.
   reloads and navigation. A small panel in the page's bottom-left corner names the agent
   and its state, and a click opens its stats (last action, counts, an env's step and
   reward); it lets clicks through while the agent acts and is never in your screenshots. The
-  companion closes tabs the agent opened and left idle for an hour (popup Settings, Idle AI
-  tabs; never a pinned, audible or watched tab). A
+  companion can recover an idle blank tab left by an unfinished launch (popup Settings, Idle AI
+  tabs). Close working tabs explicitly. A
   ghost cursor glides between the agent's pointer points with its name tag and a caption
   of what it does ("Click · Sign in", "Typing…"), and lands a fading ring on every press
   (red when refused); its tab group turns green, then yellow, then grey, and the toolbar icon spins
