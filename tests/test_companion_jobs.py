@@ -98,6 +98,80 @@ def test_sweep_retries_a_protected_agent_tab_after_popup_read() -> None:
 
 
 @requires_node
+def test_sweep_keeps_tabs_the_user_pinned_or_activated_during_inspection() -> None:
+    outcome = _node_worker_eval(
+        _WORKER_READY + _VERIFY + """
+        globalThis.__tabUpdated(70, {pinned: true});
+        globalThis.__tabUpdated(70, {pinned: false});
+        await openSocket();
+        globalThis.__fire("alarm", {name: "agent-activity-sweep"});
+        await globalThis.__waitFor(() => globalThis.__removed.includes(73), "unclaimed control");
+        globalThis.__fire("alarm", {name: "agent-activity-sweep"});
+        await globalThis.__sleep(40);
+        return globalThis.__removed;
+        """,
+        prelude=_JOBS_WORLD + """
+        chrome.debugger.getTargets = async () => [];
+        const getTab = chrome.tabs.get;
+        let activated = false;
+        chrome.tabs.get = async id => {
+          const tab = await getTab(id);
+          if (id === 71 && !activated) {
+            activated = true;
+            globalThis.__activate({tabId: id});
+          }
+          return tab;
+        };
+        const activity = {};
+        for (const tabId of [70, 71, 73])
+          activity[tabId] = {tabId, at: Date.now() - 4_000_000, created: true, unfinishedRun: "browser-run"};
+        globalThis.__seedSession({browser_run: "browser-run", agent_activity: {activity, retired: []}});
+        """,
+    )
+    assert outcome == [73]
+
+
+@requires_node
+def test_sweep_requires_a_readable_current_preference_before_removal() -> None:
+    outcome = _node_worker_eval(
+        _WORKER_READY + _VERIFY + """
+        await openSocket();
+        const fire = async () => {
+          globalThis.__fire("alarm", {name: "agent-activity-sweep"});
+          await globalThis.__sleep(45);
+          return [...globalThis.__removed];
+        };
+        const unreadable = await fire();
+        globalThis.__readable = true;
+        globalThis.__duringGet = {enabled: false, minutes: 60};
+        const disabled = await fire();
+        globalThis.__duringGet = {enabled: true, minutes: 180};
+        const extended = await fire();
+        globalThis.__duringGet = {enabled: true, minutes: 60};
+        const allowed = await fire();
+        return {unreadable, disabled, extended, allowed};
+        """,
+        prelude=_JOBS_WORLD + """
+        chrome.debugger.getTargets = async () => [];
+        const localGet = chrome.storage.local.get;
+        chrome.storage.local.get = async key => {
+          if (key === "auto_close_tabs" && !globalThis.__readable) throw new Error("synthetic read failure");
+          return localGet(key);
+        };
+        const getTab = chrome.tabs.get;
+        chrome.tabs.get = async id => {
+          if (globalThis.__duringGet) globalThis.__seedLocal({auto_close_tabs: globalThis.__duringGet});
+          return getTab(id);
+        };
+        globalThis.__seedSession({browser_run: "browser-run", agent_activity: {activity: {
+          "70": {tabId: 70, at: Date.now() - 4_000_000, created: true, unfinishedRun: "browser-run"},
+        }, retired: []}});
+        """,
+    )
+    assert outcome == {"unreadable": [], "disabled": [], "extended": [], "allowed": [70]}
+
+
+@requires_node
 def test_sweep_waits_for_the_bridge_and_respects_take_over() -> None:
     outcome = _node_worker_eval(
         _WORKER_READY + _VERIFY + """

@@ -92,3 +92,31 @@ export async function ensureGroup(tabId, title) {
   groupQueue = operation;
   return operation;
 }
+
+export function groupedTabCommands({browserRun, beginBlankLaunch}) {
+  return {
+    async "tabs.list"() {
+      const [tabs, groups] = await Promise.all([chrome.tabs.query({}), groupMap()]);
+      return tabs
+        .filter(tab => /^https?:|^file:|^about:blank/.test(tab.url || tab.pendingUrl || ""))
+        .map(tab => serializeTab(tab, groups));
+    },
+    async "tabs.get"({tabId}) {
+      return serializeTab(await chrome.tabs.get(Number(tabId)), await groupMap());
+    },
+    async "tabs.create"({url = "about:blank", group = "AI"}, _connection, launch) {
+      const windowId = await windowForNewTab(group);
+      if (windowId === null) throw new Error("Open a normal Chrome window before creating a background agent tab.");
+      if (url === "about:blank") launch.run = browserRun();
+      const tab = await chrome.tabs.create({url, active: false, windowId});
+      if (url === "about:blank") {
+        launch.blank = tab.id;
+        beginBlankLaunch(tab.id);
+      }
+      await ensureGroup(tab.id, group);
+      // The server navigates a blank tab next; no full page-load wait is needed.
+      const patience = url === "about:blank" ? 1500 : 10000;
+      return serializeTab(await waitForTab(tab.id, patience), await groupMap());
+    },
+  };
+}

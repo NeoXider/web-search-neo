@@ -32,7 +32,7 @@ export const AGENT_ALARM = "agent-activity-sweep";
 const AUTO_CLOSE_KEY = "auto_close_tabs";
 const AUTO_CLOSE_DEFAULT = {enabled: true, minutes: 60};
 let autoClose = {...AUTO_CLOSE_DEFAULT};
-const staleMs = () => Math.max(6, Number(autoClose.minutes) || 60) * 60 * 1000;
+const staleMs = (settings = autoClose) => Math.max(6, Number(settings.minutes) || 60) * 60 * 1000;
 const phaseOf = (entry, now) => activityPhase(entry, now, staleMs());
 
 let activity = {};
@@ -61,7 +61,7 @@ export function beginBlankLaunch(tabId) {
   pendingStarts.add(tabId);
 }
 
-export async function finishBlankLaunch(tabId, delivered, browserRun, agent) {
+async function finishBlankLaunch(tabId, delivered, browserRun, agent) {
   await load();
   if (!pendingStarts.delete(tabId) || delivered || !browserRun || activity[tabId]) return;
   const now = Date.now();
@@ -69,6 +69,17 @@ export async function finishBlankLaunch(tabId, delivered, browserRun, agent) {
   activity[tabId].unfinishedRun = browserRun;
   persist();
   schedule(now);
+}
+
+export function noteCommandResult(message, raw, payload, launch, delivered) {
+  if (launch.blank !== undefined) {
+    // The daemon can claim a new tab only after receiving its ID. Only
+    // undelivered blank launches are candidates for the later sweep.
+    const sentTab = delivered && payload.result?.id === launch.blank;
+    void launch.run.then(run => finishBlankLaunch(launch.blank, sentTab, run, message.agent));
+    if (!sentTab) return;
+  }
+  noteAgentCommand(message, raw, payload);
 }
 
 export function protectTabFromIdleCleanup(tabId) {
@@ -96,6 +107,22 @@ function action(method, details) {
   }
 }
 
+async function readAutoClose() {
+  // An absent preference uses the default. An unreadable preference may
+  // contain an explicit opt-out, so it never permits closing a tab.
+  try {
+    const stored = await chrome.storage?.local?.get(AUTO_CLOSE_KEY);
+    if (!stored || typeof stored !== "object") return null;
+    if (!(AUTO_CLOSE_KEY in stored)) return {...AUTO_CLOSE_DEFAULT};
+    const settings = stored[AUTO_CLOSE_KEY];
+    if (typeof settings?.enabled !== "boolean" || !Number.isInteger(settings.minutes) ||
+        settings.minutes < 6 || settings.minutes > 24 * 60) return null;
+    return settings;
+  } catch {
+    return null;
+  }
+}
+
 function load() {
   if (!loadPromise) {
     loadPromise = Promise.resolve(chrome.storage?.session?.get(STORAGE_KEY))
@@ -104,9 +131,9 @@ function load() {
         // Anything recorded by this worker before the read finished wins.
         activity = {...(saved.activity || {}), ...activity};
         for (const tabId of saved.retired || []) retired.add(Number(tabId));
-        return chrome.storage?.local?.get(AUTO_CLOSE_KEY);
+        return readAutoClose();
       })
-      .then(stored => { autoClose = {...AUTO_CLOSE_DEFAULT, ...(stored?.[AUTO_CLOSE_KEY] || {})}; })
+      .then(settings => { if (settings) autoClose = settings; })
       .catch(error => console.warn("bridge: agent activity restore failed", error))
       .finally(() => { activityReady = true; });
   }
@@ -210,14 +237,17 @@ async function closeIdleTabs(now) {
       if (targets.some(target => target.attached && target.tabId === tabId)) continue;
       const tab = await chrome.tabs.get(tabId);
       if (!context.available()) return;
-      if (tab.active === true || (tab.url && tab.url !== "about:blank") ||
+      if (tab.active === true || tab.pinned === true || (tab.url && tab.url !== "about:blank") ||
           (tab.pendingUrl && tab.pendingUrl !== "about:blank")) {
         protectTabFromIdleCleanup(tabId);
         continue;
       }
       if (tab.active !== false || tab.pinned !== false || tab.audible !== false || macroTabIds.has(tabId) ||
           tab.url !== "about:blank" || tab.status !== "complete") continue;
-      if (!autoClose.enabled || activity[tabId] !== entry || now - entry.at < staleMs()) continue;
+      const current = await readAutoClose();
+      if (!context.available()) return;
+      if (!current?.enabled || !autoClose.enabled || activity[tabId] !== entry || macroTabIds.has(tabId) ||
+          now - entry.at < Math.max(staleMs(), staleMs(current))) continue;
       await chrome.tabs.remove(tabId);
     } catch (error) {
       // A transient removal failure should not orphan the tab.
@@ -359,6 +389,8 @@ chrome.tabs?.onActivated?.addListener(({tabId}) => protectTabFromIdleCleanup(tab
 // Chrome drops a tab's per-tab action values when it navigates, so a driven tab
 // that loads a new page is painted again.
 chrome.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
+  // Pinning is a takeover even if the person later unpins the tab in the background.
+  if (changeInfo?.pinned === true) protectTabFromIdleCleanup(tabId);
   if (!changeInfo?.status && !changeInfo?.url) return;
   if (changeInfo.url && changeInfo.url !== "about:blank") protectTabFromIdleCleanup(tabId);
   load().then(() => {

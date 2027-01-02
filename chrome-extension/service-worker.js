@@ -18,8 +18,8 @@ import {
   trackPending,
 } from "./events.js";
 import {
-  agentMessage, applyGlobalBadge, beginBlankLaunch, configureIdleCleanup, finishBlankLaunch,
-  jobCommands, noteAgentCommand, protectTabFromIdleCleanup,
+  agentMessage, applyGlobalBadge, beginBlankLaunch, configureIdleCleanup,
+  jobCommands, noteCommandResult, protectTabFromIdleCleanup,
 } from "./agent-badges.js";
 import {createBackgroundRenderControls} from "./background-capture.js";
 import {createTabFollower} from "./tab-follow.js";
@@ -33,7 +33,7 @@ import {createNodeRelay} from "./nodes.js";
 import {createDebuggerAttacher} from "./debugger-attach.js";
 import {createQuietUnload} from "./quiet-unload.js";
 import {createTabDiscard} from "./tab-discard.js";
-import {ensureGroup, groupMap, serializeTab, waitForTab, windowForNewTab} from "./tab-groups.js";
+import {groupMap, groupedTabCommands, serializeTab, waitForTab} from "./tab-groups.js";
 
 export {loadBridgeToken, parseBridgeToken} from "./bridge-auth.js";
 
@@ -515,32 +515,8 @@ const commands = {
   },
 
   ...renderControls.commands,
-  async "tabs.list"() {
-    const [tabs, groups] = await Promise.all([chrome.tabs.query({}), groupMap()]);
-    return tabs
-      .filter(tab => /^https?:|^file:|^about:blank/.test(tab.url || tab.pendingUrl || ""))
-      .map(tab => serializeTab(tab, groups));
-  },
+  ...groupedTabCommands({browserRun, beginBlankLaunch}),
   async "runtime.health"() { return {normal_windows: (await chrome.windows.getAll({windowTypes: ["normal"]})).length}; },
-  async "tabs.get"({tabId}) {
-    return serializeTab(await chrome.tabs.get(Number(tabId)), await groupMap());
-  },
-
-  async "tabs.create"({url = "about:blank", group = "AI"}, _connection, launch) {
-    const windowId = await windowForNewTab(group);
-    if (windowId === null) throw new Error("Open a normal Chrome window before creating a background agent tab.");
-    if (url === "about:blank") launch.run = browserRun();
-    const tab = await chrome.tabs.create({url, active: false, windowId});
-    if (url === "about:blank") {
-      launch.blank = tab.id;
-      beginBlankLaunch(tab.id);
-    }
-    await ensureGroup(tab.id, group);
-    // A blank tab has nothing to load and the server navigates it next, so it is not
-    // worth the ten seconds a busy Chrome can take to call it "complete".
-    const patience = url === "about:blank" ? 1500 : 10000;
-    return serializeTab(await waitForTab(tab.id, patience), await groupMap());
-  },
 
   async "tabs.navigate"({tabId, url}) {
     const numericId = Number(tabId);
@@ -1000,16 +976,7 @@ export async function handleCommand(connection, message) {
   } catch (error) {
     payload = {error: `${error?.name || "Error"}: ${error?.message || error}`};
   }
-  const delivered = sendResult(connection, id, payload);
-  if (launch.blank !== undefined) {
-    // The daemon can grant a claim only after a successful reply gives it the
-    // tab id. Keep a cleanup candidate if the create failed or could not reply.
-    const sentTab = delivered && payload.result?.id === launch.blank;
-    void launch.run.then(run => finishBlankLaunch(launch.blank, sentTab, run, message.agent));
-    if (sentTab) noteAgentCommand(message, raw, payload);
-  } else {
-    noteAgentCommand(message, raw, payload);
-  }
+  noteCommandResult(message, raw, payload, launch, sendResult(connection, id, payload));
 }
 
 function setBadge(online) {
