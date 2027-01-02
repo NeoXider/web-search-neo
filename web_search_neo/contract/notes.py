@@ -314,7 +314,15 @@ _ACTION_NOTES = {
         "headless": "temporary/persistent default headless; headless=false explicitly opens a visible window. Respect the requested surface: use profile_mode=current for the already-open Chrome; do not substitute hidden isolated work when the user asks to observe it. attach preserves the launcher's window mode when omitted. headless=true is refused with current and makes auto resolve straight to temporary.",
         "keep_beforeunload": "Default false: a tab this session drives never raises Chrome's native \"Close site? Changes you made may not be saved\" prompt (a page's beforeunload confirmation, e.g. a Gmail tab after typing), which would otherwise stop the tab answering until a human clicked Leave. Navigation, reload, back/forward and closing the tab all complete. Only beforeunload is silenced; alert/confirm/prompt keep the dialogs action. keep_beforeunload=true keeps the page's own prompts for a task that wants them; omitted on a later open, a session keeps its earlier choice. The answer reports it. Needs companion 1.31.1 or later for the in-browser layer; an older companion still gets the page script.",
         "claimed_tab": "open on a session claimed by attach_tab does not navigate the user's tab: it takes a new one and reports the released id as left_claimed_tab.",
-        "persist": "Named isolated/temporary sessions persist by default (omitted/null). Explicit persist=false keeps new work ephemeral; an existing session keeps its choice. The anonymous default and current/attach/persistent modes retain their lifetime unless persistence was explicitly requested. persist=true on a new session still needs an explicit supported mode. Existing parked named owned sessions keep their mode on open; reattach continues without navigating. Ownership, PID/start-stamp and TTL checks still apply; never take a live foreign owner. Windows client jobs may end the process; marked profiles relaunch after verified death. Unknown unpublished launches are retained for inspection, not guessed safe. browser_status/session_directory lists recoverable work, visibility and exact resume_action. For implicit headless isolated/temporary sessions, Chrome can stop after 30 min parked. Reattach restores profile storage, not unsaved page state. Explicit close retires parked work. Default profile TTL is 24h.",
+        "persist": (
+            "Named isolated/temporary sessions persist by default (omitted/null). The anonymous default is disposable. "
+            "Use persist=false on new one-off work. Explicit persist=true needs a session_id and a supported profile_mode "
+            "on first open. Existing parked owned sessions keep their mode on open. For headless isolated/temporary "
+            "sessions saved by default, Chrome can stop after 30 min idle even on a running MCP server. Explicit "
+            "persist=true keeps the browser running through idle parking. Windows client jobs can still end the process. "
+            "Marked profiles remain recoverable after parking for WEB_SEARCH_NEO_PARKED_SESSION_TTL (default 24h). "
+            "Check browser_status.session_directory for the resume_action. Close your own session_id when finished."
+        ),
         "tab_followed": "If Chrome reports a replacement (chrome.tabs.onReplaced), the server claims the successor before sending a command there. If another agent owns it, the old session ends. Read-only topics and wait/screenshot may repeat once after a successful claim. Other steps report SessionTabFollowed so the caller can check the page before reissuing them.",
     },
     "show": {
@@ -332,7 +340,13 @@ _ACTION_NOTES = {
         "parked": "A claimed tab is the user's and is never parked across MCP clients (persist exists only on open). Attaching the tab a parked session of the same session_id holds continues it, like reattach.",
     },
     "reattach": {
-        "what": "Continues a persist=true session an earlier MCP client left parked, by session_id. Refused with success=false (record dropped, tab untouched) unless the tab is provably the server's parked tab: same Chrome run, agent tab group, recorded origin, and no other client driving it; a server tab that now shows another site comes back as left_open_tab for you to close.",
+        "what": (
+            "Continue parked work by session_id, including work parked by this server. A running owned browser "
+            "resumes in place. After verified process exit, a marked profile can relaunch and reload the recorded URL. "
+            "Unsaved page state can be lost. Ownership, PID/start-stamp and TTL checks apply. Unknown interrupted "
+            "launches are retained for inspection. Never take over another live owner's session."
+        ),
+        "current": "A parked current tab requires the same Chrome run, agent tab group and recorded origin, with no other client driving it. A tab that changed site is left open and reported as left_open_tab.",
     },
     "close_tabs": {
         "ids": "tab_ids are the ids from web_info(topic='browser_tabs'). There is no close-everything switch on purpose: closing a tab cannot be undone, so each one is named.",
@@ -346,8 +360,8 @@ _ACTION_NOTES = {
     },
     "close_all": {
         "browser_gone": "A list of session ids left alone because their Chrome is gone; closed_all stays true, since nothing of ours was left to leak.",
-        "scope": "Defaults to scope='mine': only the sessions opened with your agent_label (or, with no label, the unlabelled ones). kept_sessions names what was left running and who owns it. scope='all' closes every agent's sessions in this MCP server - that is the old behaviour, and it ends other subagents' work.",
-        "orphans": "idle_for_seconds=N closes only sessions untouched for N seconds and never one a thread is inside; with scope='all' it releases orphaned slots whoever owns them. The session-cap error lists every holder (session, agent, tab, age, idle, busy, url); sessions idle past WEB_SEARCH_NEO_SESSION_IDLE_TTL (default 30m) are also reaped automatically at the cap, and WEB_SEARCH_NEO_MAX_SESSIONS (or the companion popup) sets the cap (default 30; 0 or 'unlimited' removes it).",
+        "scope": "Applies to live sessions in this MCP server. scope='mine' matches the supplied agent_label or unlabelled sessions when omitted. kept_sessions lists the other owners. scope='all' includes other agents' work. Retire your own parked session with close by session_id.",
+        "orphans": "idle_for_seconds=N limits this call to sessions idle for N seconds and skips busy sessions. Automatic idle cleanup runs periodically and at capacity. WEB_SEARCH_NEO_SESSION_IDLE_TTL defaults to 30 minutes. Zero disables the idle sweep. WEB_SEARCH_NEO_MAX_SESSIONS or the companion popup sets the cap (default 30, 0 or 'unlimited' removes it).",
     },
     "mock": {
         "pattern": "url_pattern is a CDP-style wildcard ('*' matches anything) matched against the full request URL; the first matching stub wins and everything else reaches the network untouched.",
@@ -524,8 +538,8 @@ _SERVER_INSTRUCTIONS = (
         "in a final step even on failure. Park only for a planned handoff. A new session opens isolated "
         "(profile_mode='current', the user's own Chrome, only when asked). Never close or take over "
         "another agent's tab. Steps in one web_action without session_id reuse that batch's last "
-        "explicit session_id; a persist=true session left by an earlier client continues with "
-        "action reattach. Bound page scripts with timeout_seconds and read narrow nodes; a tab frozen "
+        "explicit session_id. Use reattach for parked work, including sessions saved by default. "
+        "Bound page scripts with timeout_seconds and read narrow nodes; a tab frozen "
         "by an endless loop is replaced with a fresh one (tab_replaced: page state lost). When Chrome "
         "is closed, offer the user the answer's choices (hidden launch_chrome or a visible window) "
         "instead of silently switching to temporary. After a zero-match click inspect fresh page_elements/find "

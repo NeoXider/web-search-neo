@@ -52,8 +52,16 @@ default** (`WEB_SEARCH_NEO_FETCH_SOLVER` names a registered one).
 - Named isolated/temporary work persists by default; `persist:false` explicitly makes new
   work disposable. After a reconnect read the full `browser_status.session_directory`.
   The action index carries a preview within its response budget. Choose by title/label and
-  last URL, check profile/visibility/state, and use
-  the supplied `resume_action`. Do not start over merely because the active roster is empty.
+  last URL, check profile/visibility/state, and use the supplied `resume_action`.
+- Idle cleanup runs periodically and at capacity. For named headless isolated/temporary
+  sessions saved by default, Chrome can stop after 30 minutes idle, including while the
+  MCP server is running. Set `WEB_SEARCH_NEO_SESSION_IDLE_TTL` in seconds to change that
+  interval. Zero disables the idle sweep. With explicit `persist:true`, idle parking
+  keeps these headless browsers running. Read `persist_warning` for platform limitations.
+- Marked profiles remain recoverable for `WEB_SEARCH_NEO_PARKED_SESSION_TTL` after
+  parking (24 hours by default). `reattach` resumes a running browser. After verified
+  process exit it can relaunch that profile and reload the recorded URL. Save edits
+  before a handoff because unsaved page state can be lost.
 - Give each agent its own MCP client and each current-Chrome session its own tab.
   The bridge requires ownership before acting. Set `foreground: true` on `show`
   only when the user asks to see that tab.
@@ -68,7 +76,9 @@ default** (`WEB_SEARCH_NEO_FETCH_SOLVER` names a registered one).
 - Reuse your assigned session. For one-off work use `persist:false` on `open`,
   then `close` your own `session_id` when done, including after a failed task.
   Release held input first. Keep a session parked only for an intentional handoff
-  or later continuation and record its `session_id` and `resume_action`.
+  or later continuation and record its `session_id` and `resume_action`. `close_all`
+  covers live sessions in this server. Use `close` by ID for parked work. Companion's
+  **Idle AI tabs** setting only covers abandoned blank tabs from unfinished launches.
 
 ## Cheap rules that came from real mistakes here
 

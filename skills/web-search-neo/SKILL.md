@@ -30,8 +30,10 @@ working at once: subagents share one MCP server, so two that both leave `session
 default drive the same tab and navigate each other's page. Pick your own id, and pass
 `agent_label` on `open` so `browser_status` can show who is where. In the user's own
 Chrome (`profile_mode="current"`) the tab strip shows the same owner as an
-`[agent_label] ` title prefix; `label_tab=false` opts out. `close_all` closes only
-your own labelled sessions; `scope="all"` ends every agent's work in that server.
+`[agent_label] ` title prefix. `label_tab=false` opts out. `close_all` affects live sessions
+in this server matching the supplied label, or unlabelled sessions if you omit it.
+`scope="all"` includes other agents' live sessions. To retire parked work, use `close`
+with your own `session_id`.
 
 For reliable small-model automation, repeat one rigid loop: inspect fresh DOM, act once,
 then verify fresh DOM/text. Tool success proves an event was dispatched, not that the user
@@ -137,9 +139,9 @@ stay reachable, so local services work unchanged.
 
 ## Browser profiles
 
-- A new session opened without `profile_mode` is `isolated` (since 1.20): a clean, headless,
-  disposable browser that sees none of the user's logins. Ask for `current` explicitly when
-  the task needs the user's own Chrome (`current_tab_id` implies it).
+- A new session opened without `profile_mode` uses an isolated headless browser by default.
+  Ask for `current` explicitly when the task needs the user's own Chrome
+  (`current_tab_id` implies it).
 - `current` drives the user's signed-in Chrome through the companion extension.
   New tabs enter group `🟢 AI`; `attach_tab` claims an existing `tab_id` without moving it.
   `open` on a claimed session does not navigate the user's tab - it takes a new one in the
@@ -150,10 +152,15 @@ stay reachable, so local services work unchanged.
   browser yourself, use an owned profile: `temporary`, `isolated`, or `persistent`
   starts its own Chrome and `close` quits it; `attach` only detaches from a Chrome
   the user started.
-- `persist: true` on `open` (explicit `session_id`) keeps a session past this MCP server:
-  a tab of `current`, or since 1.20 the whole `temporary`/`isolated` browser. A new session
-  must name that `profile_mode` (without one the call is refused). Continue it with
-  `reattach`; `close` ends it for good. Read `persist_warning` in the answer.
+- Named `isolated` and `temporary` sessions persist by default. The anonymous `default`
+  session is disposable. Idle cleanup runs periodically and at capacity. For headless
+  sessions saved by default, Chrome can stop after 30 minutes idle even while the MCP
+  server runs. The marked profile stays recoverable for 24 hours after parking by default.
+- To keep a headless browser running through idle parking, open a named `isolated` or
+  `temporary` session with `persist: true`. Read `persist_warning`. In `current`, explicit
+  persistence applies only to a tab the agent opened. Use the `resume_action` from
+  `browser_status.session_directory`. If Chrome stopped, `reattach` can relaunch the
+  marked profile and reload its recorded URL. Save page edits before leaving.
 - Use `persist: false` on `open` for one-off work. Close your own `session_id` when
   done, even after an error. If you held input, send `release_inputs` before `close`
   with `continue_on_error: true` so cleanup still attempts the close. Reserve parked
@@ -201,8 +208,8 @@ stay reachable, so local services work unchanged.
   reloads and navigation. A small panel in the page's bottom-left corner names the agent
   and its state, and a click opens its stats (last action, counts, an env's step and
   reward); it lets clicks through while the agent acts and is never in your screenshots. The
-  companion can recover an idle blank tab left by an unfinished launch (popup Settings, Idle AI
-  tabs). Close working tabs explicitly. A
+  companion's **Idle AI tabs** setting can close only an unused blank tab left by an
+  unfinished launch. Close your own working sessions explicitly. A
   ghost cursor glides between the agent's pointer points with its name tag and a caption
   of what it does ("Click · Sign in", "Typing…"), and lands a fading ring on every press
   (red when refused); its tab group turns green, then yellow, then grey, and the toolbar icon spins
