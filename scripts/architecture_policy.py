@@ -81,7 +81,7 @@ LEGACY_MAX_LINES = {
     # Corrected 1592 -> 1600 (2026-12-25, 1.35.0): the file has been 1600 lines since
     # the toolbar-click popup fix (9b64e0f); the policy value was stale.
     # Background render lease commands and lifecycle moved to background-capture.js.
-    "chrome-extension/service-worker.js": 1595,
+    "chrome-extension/service-worker.js": 1591,
     # Lowered 1163 -> 1162 (2026-10-21): the popup's nodes frames are answered by
     # node_link.py; the one-line hello_ack freed the room for that branch and for
     # the one call that starts this computer's node when the companion connects.
