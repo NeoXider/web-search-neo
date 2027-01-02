@@ -13,8 +13,8 @@ export const ACTIVE_MS = 60 * 1000;
 export const RECENT_MS = 6 * 60 * 1000;
 // Grey from then on: the agent left the tab, which is not an error, so not red (the owner,
 // 2026-10-28). The mark lasts until STALE_MS - the auto-close
-// time, an hour unless the popup says otherwise - when a tab an agent opened is closed (if
-// auto-close is on) and any other tab drops the mark.
+// timeout, an hour unless the popup says otherwise. Expiry clears the badge.
+// Only an unfinished blank launch can be eligible for automatic deletion.
 export const STALE_MS = 60 * 60 * 1000;
 export const MAX_TRACKED_TABS = 200;
 export const ACTIVE_COLOR = "#16a34a";
@@ -161,12 +161,12 @@ export function listRecent(map, now, tabs = {}, staleMs = STALE_MS) {
     });
 }
 
-// Tabs an agent opened and has not touched for closeMs: auto-close takes them.
-// A tab the agent only attached to (the person's own) is never in this list.
+// An old badge alone never authorizes closing a tab. An unfinished launch has
+// a browser-run marker and must still pass the worker's live checks.
 export function dueForClose(map, now, closeMs) {
   const limit = Number(closeMs);
   if (!Number.isFinite(limit) || limit <= 0) return [];
   return Object.values(map || {})
-    .filter(entry => entry.created && Number(now) - Number(entry.at) >= limit)
+    .filter(entry => entry.created && entry.unfinishedRun && Number(now) - Number(entry.at) >= limit)
     .map(entry => entry.tabId);
 }

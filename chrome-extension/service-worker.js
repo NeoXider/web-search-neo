@@ -17,20 +17,23 @@ import {
   pushEntry,
   trackPending,
 } from "./events.js";
-import {agentMessage, applyGlobalBadge, jobCommands, noteAgentCommand} from "./agent-badges.js";
+import {
+  agentMessage, applyGlobalBadge, beginBlankLaunch, configureIdleCleanup,
+  jobCommands, noteCommandResult, protectTabFromIdleCleanup,
+} from "./agent-badges.js";
 import {createBackgroundRenderControls} from "./background-capture.js";
 import {createTabFollower} from "./tab-follow.js";
 import {selfCodeHash} from "./code-hash.js";
 import {PROTOCOL_VERSION, advanceHandshake, bytesToHex, loadBridgeToken, newNonce} from "./bridge-auth.js";
 import {
-  activeTabControlState, controlMessage, loadActiveTabControl, onPause, pauseState, presenceStandIn,
+  activeTabControlState, controlMessage, loadActiveTabControl, loadPause, onPause, pauseState, permitsIdleCleanup, presenceStandIn,
   refuseWhilePaused, requireBackgroundTab,
 } from "./control.js";
 import {createNodeRelay} from "./nodes.js";
 import {createDebuggerAttacher} from "./debugger-attach.js";
 import {createQuietUnload} from "./quiet-unload.js";
 import {createTabDiscard} from "./tab-discard.js";
-import {ensureGroup, groupMap, serializeTab, waitForTab, windowForNewTab} from "./tab-groups.js";
+import {groupMap, groupedTabCommands, serializeTab, waitForTab} from "./tab-groups.js";
 
 export {loadBridgeToken, parseBridgeToken} from "./bridge-auth.js";
 
@@ -512,27 +515,8 @@ const commands = {
   },
 
   ...renderControls.commands,
-  async "tabs.list"() {
-    const [tabs, groups] = await Promise.all([chrome.tabs.query({}), groupMap()]);
-    return tabs
-      .filter(tab => /^https?:|^file:|^about:blank/.test(tab.url || tab.pendingUrl || ""))
-      .map(tab => serializeTab(tab, groups));
-  },
+  ...groupedTabCommands({browserRun, beginBlankLaunch}),
   async "runtime.health"() { return {normal_windows: (await chrome.windows.getAll({windowTypes: ["normal"]})).length}; },
-  async "tabs.get"({tabId}) {
-    return serializeTab(await chrome.tabs.get(Number(tabId)), await groupMap());
-  },
-
-  async "tabs.create"({url = "about:blank", group = "AI"}) {
-    const windowId = await windowForNewTab(group);
-    if (windowId === null) throw new Error("Open a normal Chrome window before creating a background agent tab.");
-    const tab = await chrome.tabs.create({url, active: false, windowId});
-    await ensureGroup(tab.id, group);
-    // A blank tab has nothing to load and the server navigates it next, so it is not
-    // worth the ten seconds a busy Chrome can take to call it "complete".
-    const patience = url === "about:blank" ? 1500 : 10000;
-    return serializeTab(await waitForTab(tab.id, patience), await groupMap());
-  },
 
   async "tabs.navigate"({tabId, url}) {
     const numericId = Number(tabId);
@@ -938,6 +922,17 @@ export function isLiveConnection(connection) {
   return Boolean(connection) && connection === socket && verified && connection.readyState === WebSocket.OPEN;
 }
 
+configureIdleCleanup(async () => {
+  const connection = socket;
+  if (!isLiveConnection(connection)) return null;
+  const runRead = browserRun();
+  await loadPause();
+  const run = await runRead;
+  const available = () => enabled && isLiveConnection(connection) && runPromise === runRead &&
+    permitsIdleCleanup() && Date.now() - lastBridgeMessageAt < BRIDGE_SILENCE_MS;
+  return available() ? {run, available} : null;
+});
+
 function sendResult(connection, id, payload) {
   if (!isLiveConnection(connection)) {
     console.warn(`bridge: dropped the result for ${id}; its connection is gone`);
@@ -958,6 +953,8 @@ export async function handleCommand(connection, message) {
   const {id, method} = message;
   const raw = message.params && typeof message.params === "object" ? message.params : {};
   if (!isLiveConnection(connection)) return;
+  protectTabFromIdleCleanup(raw.tabId);
+  const launch = {};
   let payload;
   let params = raw;
   try {
@@ -975,12 +972,11 @@ export async function handleCommand(connection, message) {
     if (method === "tabs.discard") {
       await requireBackgroundTab(params.tabId);
     }
-    payload = {result: await handler(params, connection)};
+    payload = {result: await handler(params, connection, launch)};
   } catch (error) {
     payload = {error: `${error?.name || "Error"}: ${error?.message || error}`};
   }
-  noteAgentCommand(message, raw, payload);
-  sendResult(connection, id, payload);
+  noteCommandResult(message, raw, payload, launch, sendResult(connection, id, payload));
 }
 
 function setBadge(online) {

@@ -79,13 +79,21 @@ export async function requireBackgroundTab(tabId, {interactive = false} = {}) {
 
 let pausedSince = 0;
 let loaded = null;
+let pauseReadable = false;
 
 export function loadPause() {
   loaded ??= Promise.resolve(storage()?.get(PAUSE_KEY))
-    .then(stored => { pausedSince = Number(stored?.[PAUSE_KEY]) || 0; })
-    .catch(() => { pausedSince = 0; })
+    .then(stored => {
+      pauseReadable = Boolean(stored);
+      pausedSince = Number(stored?.[PAUSE_KEY]) || 0;
+    })
+    .catch(() => { pauseReadable = false; pausedSince = 0; })
     .then(showPause);
   return loaded;
+}
+
+export function permitsIdleCleanup() {
+  return pauseReadable && !pausedSince;
 }
 
 function showPause() {
@@ -119,7 +127,11 @@ export async function setPaused(value) {
   await loadPause();
   pausedSince = value ? pausedSince || Date.now() : 0;
   if (pausedSince) for (const listener of pauseListeners) listener();
-  await storage()?.set({[PAUSE_KEY]: pausedSince});
+  const store = storage();
+  if (store) {
+    await store.set({[PAUSE_KEY]: pausedSince});
+    pauseReadable = true;
+  }
   showPause();
   return pauseState();
 }

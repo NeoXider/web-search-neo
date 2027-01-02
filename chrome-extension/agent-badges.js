@@ -5,9 +5,9 @@
 //
 // The toolbar badge is per tab: green "AI" while an agent acted on the tab in
 // the last minute, yellow until six minutes have passed, then grey until the
-// auto-close time (an hour by default): a tab the agent opened is closed then,
-// unless the popup switched auto-close off, and any other tab goes back to the
-// global ON/OFF badge. The map is mirrored into chrome.storage.session and a
+// idle timeout (an hour by default). Only an unfinished blank launch can be
+// closed by the idle sweep. Other tabs go back to the global ON/OFF badge.
+// The map is mirrored into chrome.storage.session and a
 // one-minute alarm sweeps it, so expiry survives MV3 worker eviction.
 import {
   activityPhase,
@@ -32,7 +32,7 @@ export const AGENT_ALARM = "agent-activity-sweep";
 const AUTO_CLOSE_KEY = "auto_close_tabs";
 const AUTO_CLOSE_DEFAULT = {enabled: true, minutes: 60};
 let autoClose = {...AUTO_CLOSE_DEFAULT};
-const staleMs = () => Math.max(6, Number(autoClose.minutes) || 60) * 60 * 1000;
+const staleMs = (settings = autoClose) => Math.max(6, Number(settings.minutes) || 60) * 60 * 1000;
 const phaseOf = (entry, now) => activityPhase(entry, now, staleMs());
 
 let activity = {};
@@ -46,9 +46,57 @@ let globalBadge = {text: "", color: "#64748b", title: "Web Search Neo Companion"
 let badgeOverride = null;
 const shownBadge = () => ({...globalBadge, ...(badgeOverride || {})});
 let loadPromise = null;
+let activityReady = false;
 let sweepTimer = null;
 // null: unknown (a fresh worker may inherit an armed alarm from its predecessor).
 let alarmArmed = null;
+let cleanupContext = async () => null;
+const pendingStarts = new Set();
+
+export function configureIdleCleanup(readContext) {
+  cleanupContext = readContext;
+}
+
+export function beginBlankLaunch(tabId) {
+  pendingStarts.add(tabId);
+}
+
+async function finishBlankLaunch(tabId, delivered, browserRun, agent) {
+  await load();
+  if (!pendingStarts.delete(tabId) || delivered || !browserRun || activity[tabId]) return;
+  const now = Date.now();
+  activity = recordActivity(activity, tabId, agent, now, {method: "tabs.create", created: true});
+  activity[tabId].unfinishedRun = browserRun;
+  persist();
+  schedule(now);
+}
+
+export function noteCommandResult(message, raw, payload, launch, delivered) {
+  if (launch.blank !== undefined) {
+    // The daemon can claim a new tab only after receiving its ID. Only
+    // undelivered blank launches are candidates for the later sweep.
+    const sentTab = delivered && payload.result?.id === launch.blank;
+    void launch.run.then(run => finishBlankLaunch(launch.blank, sentTab, run, message.agent));
+    if (!sentTab) return;
+  }
+  noteAgentCommand(message, raw, payload);
+}
+
+export function protectTabFromIdleCleanup(tabId) {
+  const id = normalizeTabId(tabId);
+  if (id === null) return;
+  pendingStarts.delete(id);
+  const protect = () => {
+    const entry = activity[id];
+    if (!entry?.unfinishedRun) return;
+    // Replace the object so an in-flight sweep can detect the newer state.
+    const {unfinishedRun, ...protectedEntry} = entry;
+    activity = {...activity, [id]: protectedEntry};
+    persist();
+  };
+  if (activityReady) protect();
+  else load().then(protect);
+}
 
 function action(method, details) {
   try {
@@ -56,6 +104,22 @@ function action(method, details) {
     if (pending && typeof pending.catch === "function") pending.catch(() => {});
   } catch (error) {
     // A tab that closed between the check and the call is not worth a log line.
+  }
+}
+
+async function readAutoClose() {
+  // An absent preference uses the default. An unreadable preference may
+  // contain an explicit opt-out, so it never permits closing a tab.
+  try {
+    const stored = await chrome.storage?.local?.get(AUTO_CLOSE_KEY);
+    if (!stored || typeof stored !== "object") return null;
+    if (!(AUTO_CLOSE_KEY in stored)) return {...AUTO_CLOSE_DEFAULT};
+    const settings = stored[AUTO_CLOSE_KEY];
+    if (typeof settings?.enabled !== "boolean" || !Number.isInteger(settings.minutes) ||
+        settings.minutes < 6 || settings.minutes > 24 * 60) return null;
+    return settings;
+  } catch {
+    return null;
   }
 }
 
@@ -67,10 +131,11 @@ function load() {
         // Anything recorded by this worker before the read finished wins.
         activity = {...(saved.activity || {}), ...activity};
         for (const tabId of saved.retired || []) retired.add(Number(tabId));
-        return chrome.storage?.local?.get(AUTO_CLOSE_KEY);
+        return readAutoClose();
       })
-      .then(stored => { autoClose = {...AUTO_CLOSE_DEFAULT, ...(stored?.[AUTO_CLOSE_KEY] || {})}; })
-      .catch(error => console.warn("bridge: agent activity restore failed", error));
+      .then(settings => { if (settings) autoClose = settings; })
+      .catch(error => console.warn("bridge: agent activity restore failed", error))
+      .finally(() => { activityReady = true; });
   }
   return loadPromise;
 }
@@ -118,13 +183,13 @@ function schedule(now) {
   if (hasEntries) sweepTimer = setTimeout(() => sweep(), wait === 0 ? 60000 : Math.min(wait + 50, 60000));
 }
 
-// A protected tab can become eligible later. Keep its ownership across popup
-// reads and worker eviction until a sweep closes it or Chrome reports removal.
+// An unfinished tab can become eligible later. Keep the candidate across
+// popup reads and worker eviction until Chrome reports its disposition.
 function prune(now) {
   const {map, expired} = expireActivity(activity, now, staleMs());
   if (autoClose.enabled) {
     for (const id of expired) {
-      if (activity[id]?.created) map[id] = activity[id];
+      if (activity[id]?.unfinishedRun) map[id] = activity[id];
     }
   }
   activity = map;
@@ -151,25 +216,38 @@ export async function sweep(now = Date.now()) {
   }
 }
 
-// Auto-close: a tab an agent opened and has not used for the set time is closed -
-// unless it is selected, pinned, audible, or a debugger is driving it.
+// Once a successful create reply has gone to the daemon, the tab can carry a
+// live claim or a parked session even without a debugger. The badge is not
+// authority to close it. Only a blank creation whose ID was never delivered
+// is eligible here. Any subsequent use withdraws that eligibility.
 async function closeIdleTabs(now) {
   if (!autoClose.enabled || !chrome.tabs?.remove) return;
   const due = dueForClose(activity, now, staleMs());
   if (!due.length) return;
-  let attached;
-  try {
-    attached = new Set((await chrome.debugger.getTargets())
-      .filter(target => target.attached).map(target => target.tabId));
-  } catch {
-    return;
-  }
+  const context = await cleanupContext();
+  if (!context) return;
   for (const tabId of due) {
+    const entry = activity[tabId];
+    if (entry?.unfinishedRun !== context.run) {
+      protectTabFromIdleCleanup(tabId);
+      continue;
+    }
     try {
+      const targets = await chrome.debugger.getTargets();
+      if (targets.some(target => target.attached && target.tabId === tabId)) continue;
       const tab = await chrome.tabs.get(tabId);
-      if (tab.active || tab.pinned || tab.audible || attached.has(tabId) || macroTabIds.has(tabId)) continue;
-      const current = activity[tabId];
-      if (!autoClose.enabled || !current?.created || now - current.at < staleMs()) continue;
+      if (!context.available()) return;
+      if (tab.active === true || tab.pinned === true || (tab.url && tab.url !== "about:blank") ||
+          (tab.pendingUrl && tab.pendingUrl !== "about:blank")) {
+        protectTabFromIdleCleanup(tabId);
+        continue;
+      }
+      if (tab.active !== false || tab.pinned !== false || tab.audible !== false || macroTabIds.has(tabId) ||
+          tab.url !== "about:blank" || tab.status !== "complete") continue;
+      const current = await readAutoClose();
+      if (!context.available()) return;
+      if (!current?.enabled || !autoClose.enabled || activity[tabId] !== entry || macroTabIds.has(tabId) ||
+          now - entry.at < Math.max(staleMs(), staleMs(current))) continue;
       await chrome.tabs.remove(tabId);
     } catch (error) {
       // A transient removal failure should not orphan the tab.
@@ -249,6 +327,7 @@ export function setBadgeOverride(next) {
 function forget(tabId) {
   const id = normalizeTabId(tabId);
   if (id === null) return;
+  pendingStarts.delete(id);
   load().then(() => {
     activity = forgetActivity(activity, id);
     retired.delete(id);
@@ -306,10 +385,14 @@ export function agentMessage(message) {
 }
 
 chrome.tabs?.onRemoved?.addListener(tabId => forget(tabId));
+chrome.tabs?.onActivated?.addListener(({tabId}) => protectTabFromIdleCleanup(tabId));
 // Chrome drops a tab's per-tab action values when it navigates, so a driven tab
 // that loads a new page is painted again.
 chrome.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
+  // Pinning is a takeover even if the person later unpins the tab in the background.
+  if (changeInfo?.pinned === true) protectTabFromIdleCleanup(tabId);
   if (!changeInfo?.status && !changeInfo?.url) return;
+  if (changeInfo.url && changeInfo.url !== "about:blank") protectTabFromIdleCleanup(tabId);
   load().then(() => {
     const entry = activity[String(tabId)];
     if (!entry) return;

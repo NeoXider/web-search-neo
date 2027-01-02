@@ -65,6 +65,7 @@ def test_activity_phases_badges_and_expiry() -> None:
           macroText: m.badgeFor(map["42"], t0, undefined, true).text,
           expiredIds: expired.expired, kept: Object.keys(expired.map).sort(),
           due: m.dueForClose(map, t0 + 120_000, 3_600_000),
+          dueUnfinished: m.dueForClose({...map, 44: {...map[44], unfinishedRun: "qa-run"}}, t0, 3_600_000),
           dueNone: m.dueForClose(map, t0, 0),
           next: m.nextChangeIn({"42": map["42"]}, t0 + 10_000),
           nextRed: m.nextChangeIn({"42": map["42"]}, t0 + 400_000),
@@ -104,8 +105,8 @@ def test_activity_phases_badges_and_expiry() -> None:
     assert out["gone"] == {"phase": "expired", "badge": None, "age": "last action 60 min ago"}
     assert out["shortStale"] == "expired"
     assert out["expiredIds"] == [44] and out["kept"] == ["42", "43"]
-    # Only the tab the agent opened and left for the hour is due; never one it attached to.
-    assert out["due"] == [44] and out["dueNone"] == []
+    # Age and ownership alone are inconclusive. The unfinished launch is eligible for a live check.
+    assert out["due"] == [] and out["dueUnfinished"] == [44] and out["dueNone"] == []
     assert out["next"] == 50_000 and out["nextRed"] == 3_200_000
     assert out["nextEmpty"] is None
     assert out["forgotten"] == ["43", "44"]
