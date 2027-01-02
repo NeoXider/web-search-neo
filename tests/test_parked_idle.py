@@ -1,5 +1,6 @@
 """Clock, driver, process and kernel doubles only. Never inspect a personal profile."""
 from contextlib import nullcontext
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -47,7 +48,7 @@ def parked(monkeypatch, tmp_path):
     monkeypatch.setattr(p, "ResumedChrome", lambda row: SimpleNamespace(quit=quit_driver))
     monkeypatch.setattr(p._scripts, "kill_process_tree", lambda *a, **k: pytest.fail("unexpected process kill"))
 
-    def open_session(persist=None, headless=True, mode="isolated", crash=False, promote=False):
+    def open_session(persist=None, headless=True, mode="isolated", crash=False, promote=False, live=False):
         opts = dict(session_id="test", profile_mode=mode, headless=headless)
         pa.open_page("about:blank", **opts, persist=persist)
         if promote:
@@ -57,7 +58,7 @@ def parked(monkeypatch, tmp_path):
             b._sessions.clear()
             clock.now += 70
             p._watch_once("test", p.read("test")["token"], 5)
-        else:
+        elif not live:
             assert pa._park_at_exit() == ["test"]
         row = p.read("test")
         clock.token = row["token"]
@@ -67,6 +68,88 @@ def parked(monkeypatch, tmp_path):
 
     yield open_session
     b._sessions.clear()
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+@pytest.mark.parametrize("resume", ["open", "reattach"])
+@pytest.mark.parametrize("persist", [None, True])
+def test_live_idle_retains_profile_and_resumes_in_same_server(parked, monkeypatch, periodic, resume, persist):
+    from web_search_neo import macro_jobs
+
+    clock = parked(live=True, persist=persist)
+    monkeypatch.setattr(macro_jobs, "active_sessions", lambda: set())
+    monkeypatch.setattr(b, "_close_one", lambda *args: None)
+    monkeypatch.setattr(b, "effective_max_sessions", lambda: (1, "test"))
+    monkeypatch.setattr(b, "_page_summary", lambda *args: {})
+    monkeypatch.setattr(b._idle, "start", lambda *args: None)
+    monkeypatch.setattr(pa.page_guards, "setup_owned", lambda *args: None)
+    monkeypatch.setattr(pa.quiet_unload, "setup", lambda *a, **k: None)
+    b._sessions["test"].last_used -= 121
+    clock.now += 121
+    assert b._drop_idle_sessions(periodic=periodic) == ["test"]
+    assert clock.marker.exists() and p.read("test")["state"] == "parked"
+    assert "test" not in b._pending_sessions and "test" not in b._sessions
+    assert clock.running is bool(persist)
+    assert p.read("test")["updated_at"] == clock.now
+
+    driver = SimpleNamespace(window_handles=["main"], switch_to=SimpleNamespace(window=lambda _: None))
+    def relaunch(**options):
+        assert Path(options["owned_profile"]["profile_dir"]) == clock.marker.parent
+        assert not clock.running
+        clock.running = True
+        return driver
+
+    monkeypatch.setattr(b, "create_driver", relaunch)
+    monkeypatch.setattr(p, "ResumedChrome", lambda row: driver)
+    if resume == "open":
+        pa.open_page("about:blank", session_id="test", profile_mode="isolated", headless=True)
+    else:
+        assert pa.reattach("test")["reattached"] is True
+    assert b._sessions["test"].driver is driver and clock.running
+    assert p.read("test")["state"] == "live" and clock.marker.exists()
+    assert b._sessions["test"].pending_notice["browser_relaunched"] is (persist is None)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_mcp_open_arms_both_watchers_before_navigation(parked, monkeypatch, legacy):
+    from web_search_neo import main
+
+    events = []
+    monkeypatch.setattr(p, "ensure_watchdog", lambda *args: events.append("owned"))
+    monkeypatch.setattr(b._idle, "start", lambda ttl: events.append(("idle", ttl)))
+    monkeypatch.setattr(b, "effective_max_sessions", lambda: (30, "test"))
+    monkeypatch.setattr(b, "create_driver", lambda *args, **kw: object())
+
+    def navigate(url, session_id, **kwargs):
+        b._create_session(session_id, 800, 600, kwargs["headless"], profile_mode=kwargs["profile_mode"],
+                          owned_profile=kwargs.get("owned_profile"))
+        events.append("navigate")
+        return {"session_id": session_id}
+
+    monkeypatch.setattr(b, "open_page", navigate)
+    args = dict(session_id="test", url="https://example.test/", profile_mode="isolated", headless=True)
+    if legacy:
+        asyncio.run(main.legacy_mcp.call_tool("browser_open_page", args))
+    else:
+        asyncio.run(main.mcp.call_tool("web_action", {"actions": [dict(action="open", **args)]}))
+    assert events == ["owned", ("idle", 120), "navigate", "owned"]
+    assert p.read("test")["browser_idle_ttl"] == 120
+
+
+@pytest.mark.parametrize("bad", [{"token":"changed"}, {"launch_pending":"unknown"}, {"owner_pid":44},
+                                  {"marker_id":"wrong"}])
+def test_idle_does_not_close_or_drop_unproven_live_owner(parked, monkeypatch, bad):
+    from web_search_neo import macro_jobs
+
+    clock = parked(live=True)
+    monkeypatch.setattr(macro_jobs, "active_sessions", lambda: set())
+    monkeypatch.setattr(b, "_close_one", lambda *args: pytest.fail("explicit close"))
+    b._sessions["test"].last_used -= 121
+    p.claim("test", lambda row: bad)
+    before = p.read("test")
+    assert not b._drop_idle_sessions(periodic=True)
+    assert "test" in b._sessions and "test" not in b._pending_sessions
+    assert p.read("test") == before and clock.marker.exists() and clock.running
 
 
 @pytest.mark.parametrize("crash", [False, True])

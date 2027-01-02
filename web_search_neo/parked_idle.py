@@ -16,7 +16,7 @@ from web_search_neo.sessions import owned_profiles, parking, process_tree
 logger = logging.getLogger(__name__)
 
 
-def due(row: dict[str, Any], now: float, *, selected: bool = False) -> bool:
+def due(row: dict[str, Any], now: float, *, selected: bool = False, idle_for: float = 0) -> bool:
     """Only newly opted-in headless profiles. A missing policy is a legacy explicit promise."""
     ttl = 60.0 if selected else row.get("browser_idle_ttl")
     url = row.get("executor_url")
@@ -26,7 +26,7 @@ def due(row: dict[str, Any], now: float, *, selected: bool = False) -> bool:
             and row.get("durable_profile") is True and not row.get("launch_pending")
             and not row.get("profile_retirement_verified") and bool(row.get("webdriver_session_id"))
             and type(ttl) in (float, int) and 0 < ttl < float("inf") and parking.is_fresh(row, now)
-            and row["updated_at"] + ttl <= now and bool(row.get("token"))
+            and max(now - row["updated_at"], idle_for) >= ttl and bool(row.get("token"))
             and match is not None and int(match[1]) <= 65535)
 
 
@@ -42,9 +42,9 @@ def _proven_pair(row: dict[str, Any]) -> bool:
 
 
 def release(row: dict[str, Any], *, claim: Callable, owner_alive: Callable, stop: Callable,
-            stopped: Callable, selected: bool = False) -> bool:
+            stopped: Callable, selected: bool = False, idle_for: float = 0) -> bool:
     """Take an exclusive owner lease without extending storage TTL, even after a crash."""
-    if not due(row, time.time(), selected=selected) or owner_alive(row):
+    if not due(row, time.time(), selected=selected, idle_for=idle_for) or owner_alive(row):
         return False
     try:
         # Never change even the token for a broken marker or an unverified process.
@@ -56,7 +56,7 @@ def release(row: dict[str, Any], *, claim: Callable, owner_alive: Callable, stop
     session_id, token = row["session_id"], uuid.uuid4().hex
 
     def take(current: dict[str, Any]) -> dict[str, Any] | None:
-        if (current != row or not due(current, time.time(), selected=selected)
+        if (current != row or not due(current, time.time(), selected=selected, idle_for=idle_for)
                 or owner_alive(current)):
             return None
         # Recovery and explicit close already refuse a launching owner. If this

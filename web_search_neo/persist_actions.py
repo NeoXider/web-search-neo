@@ -110,6 +110,9 @@ def _register(session_id: str, session: Any) -> str | None:
 
 def adopt(session_id: str, record: dict[str, Any]) -> Any:
     """Continue a parked owned browser in this process, or raise :class:`ReattachRefused`."""
+    with browser_tools._sessions_lock:
+        if session_id in browser_tools._pending_sessions:
+            raise ReattachRefused("Session is changing ownership in this server; retry shortly.")
     if record.get("state") == "retiring" and not owned_parking.retire_is_stale(record):
         raise ReattachRefused(f"Parked session '{session_id}' is being retired right now.")
     if (record.get("state") == "live" and record.get("owner_pid") != os.getpid()
@@ -384,6 +387,38 @@ def get_status(session_id: str = "default") -> dict[str, Any]:
     return _discovery(answer)
 
 
+def idle_parkable(session: Any) -> bool:
+    """Only marked, persistent headless sessions use the owned parking registry."""
+    return bool(session.headless and session.owns_browser
+                and session.profile_mode in OWNED_MODES and session.owned_record_token
+                and session.owned_profile and session.owned_profile.get("durable_profile"))
+
+
+def park_idle(session_id: str, session: Any) -> bool:
+    """The idle sweep holds its session lock and slot until this handoff finishes."""
+    try:
+        row = owned_parking.read(session_id)
+        if (not session.persist or not row or row.get("state") != "live" or row.get("owner_pid") != os.getpid()
+                or row.get("token") != session.owned_record_token or row.get("launch_pending")
+                or row.get("headless") is not True or row.get("profile_mode") != session.profile_mode):
+            return False
+        owned_profiles.validate(row)
+        elapsed = time.monotonic() - session.last_used
+        park(session_id, session)
+    except Exception:
+        # A failed handoff must never turn into explicit retirement of the profile.
+        logger.warning("Could not park idle browser; retaining the session")
+        return False
+    try:
+        parked = owned_parking.read(session_id)
+        if parked and parked.get("token") == row.get("token"):
+            owned_parking._release_parked_browser(parked, idle_for=elapsed)
+    except Exception:
+        # Nothing can put a detached WebDriver back in the live roster.
+        logger.warning("Parked browser retained for watchdog cleanup")
+    return True
+
+
 def park(session_id: str, session: Any) -> None:
     """Leave one owned persist session running and record it as parked."""
     try:
@@ -401,7 +436,11 @@ def park(session_id: str, session: Any) -> None:
         **owned_parking.describe_driver(session.driver), **_session_fields(session),
     }, expected_token=session.owned_record_token)
     owned_parking.let_go(session.driver)
-    _ensure_watchdog(session_id, record)
+    try:
+        _ensure_watchdog(session_id, record)
+    except Exception:
+        # Already detached. Never restore this driver to the live roster.
+        logger.warning("Parked browser retained; could not refresh its watchdog")
 
 
 def _park_at_exit() -> list[str]:

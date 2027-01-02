@@ -665,13 +665,7 @@ DEFAULT_SESSION_IDLE_TTL = 1800.0
 
 
 def _idle_ttl_seconds() -> float:
-    """How long an untouched session may hold its slot, in seconds.
-
-    Orphaned sessions - an agent that died mid-task, a subagent nobody
-    reaped - used to squat on the session cap until somebody closed them by
-    hand, and the cap error could not even say how long they had been idle.
-    Zero or negative disables the sweep; garbage falls back to the default.
-    """
+    """Idle slot lifetime in seconds. Zero or negative disables the sweep."""
     try:
         return max(0.0, float(os.getenv("WEB_SEARCH_NEO_SESSION_IDLE_TTL", "") or DEFAULT_SESSION_IDLE_TTL))
     except ValueError:
@@ -690,7 +684,7 @@ def _format_idle(seconds: float) -> str:
 
 def _drop_idle_sessions(*, periodic: bool = False) -> list[str]:
     """Release inactive sessions at capacity and during quiet periods."""
-    from web_search_neo import macro_jobs
+    from web_search_neo import macro_jobs, persist_actions
 
     ttl = _idle_ttl_seconds()
     if ttl <= 0:
@@ -715,9 +709,15 @@ def _drop_idle_sessions(*, periodic: bool = False) -> list[str]:
                 del _sessions[session_id]
                 _pending_sessions.add(session_id)
             try:
+                if persist_actions.idle_parkable(session):
+                    if not persist_actions.park_idle(session_id, session):
+                        with _sessions_lock:
+                            _sessions[session_id] = session
+                        continue
+                    dropped.append(session_id)
+                    continue
                 if session.persist and session.profile_mode == "current":
                     _forget_parked(session_id)
-                # The companion checks selection, pins, audio and the user's auto-close preference.
                 detach = periodic and session.profile_mode == "current"
                 _close_one(session, False if detach else None, session_id)
                 if session.owned_record_token:
