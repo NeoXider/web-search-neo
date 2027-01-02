@@ -427,9 +427,9 @@ def _stop_processes(record: dict[str, Any]) -> tuple[str, list[str]]:
     return how, problems
 
 
-def _release_parked_browser(row: dict[str, Any], *, selected: bool = False) -> bool:
+def _release_parked_browser(row: dict[str, Any], *, selected: bool = False, idle_for: float = 0) -> bool:
     return parked_idle.release(row, claim=claim, owner_alive=owner_alive, stop=_stop_processes,
-                               stopped=profile_processes_stopped, selected=selected)
+                               stopped=profile_processes_stopped, selected=selected, idle_for=idle_for)
 
 
 def retire_and_forget(session_id: str, *, force: bool = False, expected_token: str | None = None) -> dict[str, Any] | None:
